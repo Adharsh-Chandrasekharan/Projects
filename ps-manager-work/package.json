@@ -28,6 +28,9 @@
   },
   "dependencies": {
     "@azure/identity": "^4.14.1",
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/cli": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
     "@radix-ui/react-dialog": "^1.0.4",
     "@reduxjs/toolkit": "^1.9.5",
     "cors": "^2.8.5",
