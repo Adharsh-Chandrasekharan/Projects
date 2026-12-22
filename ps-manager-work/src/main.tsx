@@ -27,3 +27,10 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
 
 // Remove Preload scripts loading
 postMessage({ payload: "removeLoading" }, "*");
+
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
+}
