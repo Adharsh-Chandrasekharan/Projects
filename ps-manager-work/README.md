@@ -1,143 +1,203 @@
-# PlayStation Manager — SQL Server Edition
+# GRINDxGAMING PlayStation Manager — Supabase PostgreSQL
 
-Electron + React desktop application for managing a gaming lounge's PlayStation consoles, reservations, live session timers, console-specific pricing and billing.
+Electron desktop, web and Android application for managing gaming-lounge consoles, live sessions, pricing, billing and the ledger.
 
-## What's included
+## Target architecture
 
-- Add each console with a custom name and type (PS3, PS4 or PS5).
-- Configure a 1-hour and 30-minute **group total** for 1, 2, 3 and 4 players on every console.
-- PS4 and PS5 starter prices match the supplied GRINDxGAMING rate card. PS3 starts at ₹0 because no PS3 rates were provided; enter the PS3 rates before using it.
-- Click **Manage console** on the home card or click the console in the left sidebar to open the same console-management page.
-- Live elapsed timers (HH:MM:SS) on the home cards, left sidebar and console-management page.
-- One management screen per console. Available consoles show the reservation form; active consoles show the session information and a single **END SESSION** action.
-- Reservation quote includes the applicable rates, subtotal, percentage discount, discount amount, final total and amount per person.
-- Add players or extend a running session. The quote is recalculated using the saved rates.
-- Session, rate and billing records are stored in Microsoft SQL Server.
+- **Database:** Supabase PostgreSQL.
+- **API:** This repository's Express API (`server/index.ts`), deployed as a Node.js service (for example, Render, Railway or a VPS).
+- **Clients:** Windows/macOS Electron desktop, web app and Android Capacitor app.
+- **Connection:** The Express API connects to Supabase PostgreSQL using a server-side `DATABASE_URL`. Clients communicate with the Express API over HTTPS.
 
-## 1. Install SQL Server locally (Windows)
+> Supabase provides PostgreSQL and its REST/Auth APIs, but it does not run this repository's Express server as a built-in Supabase service. Deploy the Express API separately and point all clients to its URL. Do not expose the database password or a Supabase service-role key in the desktop, web or Android app.
 
-1. Install **SQL Server Express** or **SQL Server Developer** and install **SQL Server Management Studio (SSMS)**.
-2. During SQL Server setup, note your server/instance name. A common Express instance is `localhost\SQLEXPRESS`; a default instance is usually `localhost`.
-3. In SQL Server Configuration Manager, enable **TCP/IP** for the instance and restart the SQL Server service. For a named instance, either enable SQL Server Browser or assign a static TCP port.
-4. Enable SQL Server Authentication / Mixed Mode if you plan to use a SQL login. Create a dedicated SQL login for the app (recommended) or use `sa` for a local-only setup. After running the schema, grant the app login `db_datareader` and `db_datawriter` on `PlayStationManager`. The app does not need database-owner privileges.
+## 1. Configure Supabase PostgreSQL
 
-## 2. Create the database and tables
+1. Open your Supabase project.
+2. Go to **Project Settings → Database → Connection string**.
+3. Select the **Session pooler** connection string for the long-running Node API. The app also supports a Supabase transaction-pooler URI.
+4. Copy the URI and replace the placeholders in `.env` / your API hosting provider's environment variables.
+5. In Supabase **SQL Editor**, run `database/schema-supabase.sql`.
+6. If you already created the tables and have ledger data, do not drop or recreate them. Run `database/ledger-migration.sql` only if the existing `billing` table is missing the ledger columns/indexes.
 
-1. Open SSMS and connect to your local SQL Server instance.
-2. Open `database/schema.sql` in a new query window.
-3. Execute the script. It creates the `PlayStationManager` database and the following objects:
-   - `dbo.PlayStations` — console identity, type, name and availability.
-   - `dbo.PlayStationRates` — a separate hourly and half-hourly rate for each console and player count.
-   - `dbo.Sessions` — reservation, start/end time, players, duration and a price/discount snapshot.
-   - `dbo.Billing` — a permanent billing record when a session is ended.
-   - `dbo.vw_DailyBilling` — daily revenue and discount summary view.
+The schema creates:
+- `public.playstations` — console identity, type, name and availability.
+- `public.playstationrates` — hourly and half-hourly rates for 1–4 players.
+- `public.sessions` — reservations, active sessions and pricing snapshots.
+- `public.billing` — billing records and edit history.
+- `public.vw_dailybilling` — daily revenue summary.
 
-The schema also adds constraints and indexes to prevent duplicate active console names and multiple simultaneous sessions on one console.
+The database uses lowercase PostgreSQL identifiers. The API maps returned values to the existing React application's property names (for example, `PlayStationID` and `HourlyAmount`), so the current UI and Redux models are retained.
 
+## 2. Configure environment variables
 
-Example SQL for a dedicated login (change the password before running it):
+Copy `.env.example` to `.env` for local development.
 
-```sql
-USE [master];
-CREATE LOGIN [psmanager_app] WITH PASSWORD = N'ChangeThis_ToAStrongPassword!';
-GO
-USE [PlayStationManager];
-CREATE USER [psmanager_app] FOR LOGIN [psmanager_app];
-ALTER ROLE [db_datareader] ADD MEMBER [psmanager_app];
-ALTER ROLE [db_datawriter] ADD MEMBER [psmanager_app];
-GO
-```
-
-## 3. Configure the app connection
-
-1. Copy `.env.example` to a new file named `.env` in the project root.
-2. Update the connection values. For a default SQL Server instance using port 1433:
+Required API variables:
 
 ```env
-SQL_SERVER=localhost
-SQL_PORT=1433
-SQL_INSTANCE=
-SQL_USER=psmanager_app
-SQL_PASSWORD=your_sql_login_password
-SQL_DATABASE=PlayStationManager
-SQL_ENCRYPT=false
-SQL_TRUST_SERVER_CERTIFICATE=true
+DATABASE_URL=postgresql://...your-Supabase-connection-string...
+PG_SSL=true
+PG_SSL_REJECT_UNAUTHORIZED=false
+PG_POOL_MAX=5
+
+API_ADMIN_USERNAME=admin
+API_ADMIN_PASSWORD=use-a-long-unique-password
+JWT_SECRET=use-a-random-secret-at-least-32-characters
+WEB_ORIGIN=http://localhost:5173,capacitor://localhost,http://localhost
+PORT=8080
 ```
 
-For SQL Server Express with a named instance, use the server host and instance name instead of a port, for example:
+`DATABASE_URL` is read only by the Node API. It must never be prefixed with `VITE_` or included in a client build.
+
+For the Electron desktop app, set:
 
 ```env
-SQL_SERVER=localhost
-SQL_PORT=
-SQL_INSTANCE=SQLEXPRESS
-SQL_USER=psmanager_app
-SQL_PASSWORD=your_sql_login_password
-SQL_DATABASE=PlayStationManager
-SQL_ENCRYPT=false
-SQL_TRUST_SERVER_CERTIFICATE=true
+API_BASE_URL=http://localhost:8080
 ```
 
-Do not commit your real `.env` file. It is excluded by `.gitignore`.
+For web and Android builds, set the public API URL before building:
 
-## 4. Install and run the desktop app
+```env
+VITE_API_BASE_URL=http://localhost:8080
+```
 
-Use Node.js 20 or newer and run these commands from the project folder:
+For production, replace both local URLs with the HTTPS URL of your deployed Express API. The desktop app reads `.env` from the project root in development and `%APPDATA%/PlayStationManager/.env` after installation. The web and Android API URL is embedded at build time through `VITE_API_BASE_URL`.
+
+## 3. Run locally
+
+Use Node.js 24 or newer (Capacitor 9 requires Node.js 24+).
+
+Install dependencies:
 
 ```bash
 npm install
+```
+
+Start the API in one terminal:
+
+```bash
+npm run dev:api
+```
+
+Check:
+
+- `http://localhost:8080/health`
+- `http://localhost:8080/api/health/database` (requires API authentication)
+
+Start the desktop application in another terminal:
+
+```bash
 npm run dev
 ```
 
-To create the Windows installer:
+The API login uses `API_ADMIN_USERNAME` and `API_ADMIN_PASSWORD`. The default username shown on the login page is `admin`; change the password through your environment configuration.
+
+## 4. Deploy the API
+
+Deploy this repository's Node service using:
+
+- Build command: `npm ci && npm run build:api`
+- Start command: `npm run start:api`
+
+Set the API environment variables from section 2 in the hosting provider dashboard. Set `DATABASE_URL` to the Supabase connection URI, not a local database URL.
+
+After deployment, verify:
+
+- `https://YOUR-API-DOMAIN/health`
+- Sign in from the application.
+- Confirm that the console list loads and that creating a test console works.
+
+Add the production web origin to `WEB_ORIGIN`. For a Vercel web deployment, include its exact origin, such as `https://your-app.vercel.app`. Keep `capacitor://localhost`, `https://localhost` and `http://localhost` for Android Capacitor.
+
+## 5. Build the clients
+
+### Windows desktop installer
+
+Set `API_BASE_URL` in the local `.env` to your deployed HTTPS API URL, then:
 
 ```bash
 npm run build
 ```
 
-The installer is written under `release/`. In development, the app reads `.env` from the project root. After packaging, place the same `.env` file at `%APPDATA%\PlayStationManager\.env`; create the `PlayStationManager` folder under `%APPDATA%` if it does not exist.
+The installer is generated under `release/`. On the installed computer, the API URL and any desktop-specific settings can be placed in:
 
-## 5. First use
-
-1. Open the app. The initial admin password is `password`.
-2. Click the **+** beside **Your PlayStations**.
-3. Enter a console name (for example `PS5 - TV 1`), select its type, review/edit the price matrix, enter the admin password and add it.
-4. Open the console from the home screen or the left sidebar, select the player count and duration, apply an optional discount percentage, and reserve it.
-5. The elapsed timer appears on the home card, the sidebar item and the console page. Open the console page to manage the session and end it.
-
-## Pricing behaviour
-
-- Price entries are **total amounts for the whole group**, matching the provided rate card.
-- A 30-minute booking uses the 30-minute amount; each full hour uses the 1-hour amount. For example, a 90-minute booking is 1 × hourly rate + 1 × half-hour rate.
-- Discount is applied to the calculated subtotal. The app displays and saves subtotal, discount amount, final total and per-person amount.
-- The reserved quote is stored on the session. Adding players or extending time recalculates the quote and updates the session snapshot. Ending a session creates a billing row using the final saved quote.
-- The timer measures actual elapsed time from the recorded start time; billing is based on the booked duration and selected rates, not the timer duration.
-
-## Notes
-
-- The SQL Server database is the source of truth. Local app storage is used only for the admin password.
-- Console deletion is a soft delete so existing billing history remains intact.
-- Database reset in Admin permanently deletes all console, session and billing records. Use it carefully.
-- A running session is not automatically ended when its timer reaches the booked duration. The timer continues, and the operator ends the session from the console page.
-
-## Fix for Electron `ERR_REQUIRE_ESM` on SQL Server startup
-
-If Electron fails while loading `@typespec/ts-http-runtime` with an error saying that CommonJS `require()` cannot load `https-proxy-agent`, use the npm override in `package.json`. It pins the transitive `https-proxy-agent` used by `@typespec/ts-http-runtime` to CommonJS-compatible `7.0.6`; newer major versions (8/9) are ESM-only.
-
-After extracting this updated project, open Command Prompt in the project folder and run:
-
-```cmd
-npm install
-npm ls @typespec/ts-http-runtime https-proxy-agent
-npm run dev
+```text
+%APPDATA%\PlayStationManager\.env
 ```
 
-In the dependency tree, the `https-proxy-agent` directly beneath `@typespec/ts-http-runtime` should show `7.0.6`. The separate `https-proxy-agent@5.x` used by `electron-builder` may remain; that is expected. Do not edit files inside `node_modules` manually.
+Example:
 
+```env
+API_BASE_URL=https://YOUR-API-DOMAIN
+```
 
-## Ledger feature (November 2026)
+### Web app
 
-The Ledger page lists the current billing version for each completed session. Date filters are based on `Sessions.EndTime`; editing a bill does not change its session date.
+Set `VITE_API_BASE_URL` to the deployed API URL, then:
 
-Before deploying the updated API, run `database/ledger-migration.sql` once against the existing Azure SQL `PlayStationManager` database. This migration preserves existing billing rows, adds soft-delete/version metadata, and creates a filtered unique index so each session can have only one current billing version.
+```bash
+npm run build:web
+```
 
-Editing a ledger row marks its current `Billing` row as deleted and inserts a new row with the same `SessionID` and a `ReplacesBillingID` reference. Deleting a ledger row is a soft delete. `Sessions` is not modified by ledger edits. The Ledger UI and daily billing view include only `Billing.IsDeleted = 0`.
+Deploy the generated `dist/` folder to Vercel, Netlify or another static hosting provider.
+
+### Android APK
+
+Set `VITE_API_BASE_URL` to the deployed API URL, then run:
+
+```bash
+npm run build:mobile
+```
+
+This builds the web bundle and syncs it into the Android project. Open `android/` in Android Studio to build the APK:
+
+```bash
+npm run open:android
+```
+
+The old hardcoded remote `server.url` has been removed from `capacitor.config.ts`; the APK now packages the current local build instead of silently loading an older hosted website.
+
+## 6. Existing application functionality
+
+The migration retains the existing UI and API operations:
+- Add, list, update and soft-delete consoles.
+- Configure rates for 1–4 players.
+- Reserve sessions, add players and extend booked time.
+- End sessions and create billing records.
+- View the ledger, inspect billing history, edit bills and soft-delete old billing versions.
+- Reset application data after the explicit `RESET ALL DATA` confirmation.
+
+PostgreSQL transactions and row locks are used for reservation, session changes and billing edits. A partial unique index prevents more than one active session per console and another partial unique index prevents multiple current billing versions for a session.
+
+## 7. Important production security notes
+
+- Keep `DATABASE_URL`, `API_ADMIN_PASSWORD` and `JWT_SECRET` only on the API host and in a private local `.env`.
+- Never add database credentials to `VITE_*` variables, GitHub Actions client builds, or the Android app.
+- Use HTTPS for the deployed API.
+- Use a long unique administrator password and a randomly generated JWT secret.
+- Restrict `WEB_ORIGIN` to the exact domains you operate.
+- Back up the Supabase database before running reset or schema changes.
+- The `/api/admin/reset` endpoint permanently deletes all console, session and billing records. Use it only when intentionally resetting the application.
+
+## 8. Troubleshooting
+
+**PostgreSQL connection timeout**
+- Confirm the Supabase project is active.
+- Check the host, port and database password in `DATABASE_URL`.
+- Use the Session pooler URI if your API host cannot connect directly to the database.
+- Confirm `PG_SSL=true`.
+
+**Login works but the console list fails**
+- Check that `API_BASE_URL` / `VITE_API_BASE_URL` points to the deployed Express API, not the Supabase project URL.
+- Check that the API host has the correct `DATABASE_URL`.
+- Check `/health` and the API host logs.
+
+**Browser CORS error**
+- Add the exact frontend origin to `WEB_ORIGIN`, separated by commas.
+- Redeploy/restart the API after changing environment variables.
+
+**Android app still opens an old website**
+- Rebuild with `npm run build:mobile`.
+- Confirm `capacitor.config.ts` does not contain a remote `server.url`.
+- Reinstall the newly generated APK.

@@ -1,127 +1,118 @@
 import { IPC } from '../../common/constants';
-import { supabase } from './supabase';
 
-type Result = { code: number; msg?: any };
+type Result = { code: number; msg?: any; authenticated?: boolean };
 
 const listeners = new Map<string, Set<(...args: any[]) => void>>();
+const API_BASE_URL = String(import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const TOKEN_KEY = 'grindxgaming_api_token';
+const EXPIRY_KEY = 'grindxgaming_api_token_expiry';
+
 function emit(channel: string, ...args: any[]) {
   listeners.get(channel)?.forEach((listener) => listener(...args));
 }
 
-supabase.auth.onAuthStateChange((event) => {
-  if (event === 'SIGNED_OUT') {
+function getToken(): string {
+  const token = sessionStorage.getItem(TOKEN_KEY) || '';
+  const expiry = Number(sessionStorage.getItem(EXPIRY_KEY) || 0);
+  if (!token || !expiry || Date.now() >= expiry) {
+    sessionStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem(EXPIRY_KEY);
+    return '';
+  }
+  return token;
+}
+
+async function apiRequest(path: string, method = 'GET', body?: unknown, publicRoute = false) {
+  if (!API_BASE_URL) {
+    throw new Error('API URL is not configured. Set VITE_API_BASE_URL before building the web or Android app.');
+  }
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const token = getToken();
+  if (!publicRoute && token) headers.Authorization = `Bearer ${token}`;
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method,
+    headers,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const payload = await response.json().catch(() => ({}));
+
+  if (response.status === 401 && !publicRoute) {
+    sessionStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem(EXPIRY_KEY);
     emit(IPC.AuthExpired);
   }
-});
-
-async function callRpc(fnName: string, params?: Record<string, any>) {
-  const { data, error } = await supabase.rpc(fnName, params);
-  if (error) {
-    if (error.code === 'PGRST301' || error.message?.toLowerCase().includes('jwt')) {
-      emit(IPC.AuthExpired);
-    }
-    throw new Error(error.message);
+  if (!response.ok) {
+    throw new Error(payload?.message || `API request failed (${response.status}).`);
   }
-  return data;
+  return payload;
 }
 
 async function invoke(channel: string, ...args: any[]): Promise<Result> {
   const input = args[0] || {};
   try {
     if (channel === IPC.AuthStatus) {
-      const { data } = await supabase.auth.getSession();
-      return { code: 1, authenticated: !!data.session } as any;
+      return { code: 1, authenticated: !!getToken() };
     }
 
     if (channel === IPC.Login) {
-      const email = String(input.username || '').trim();
-      const password = String(input.password || '');
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error || !data.session) {
-        throw new Error(error?.message || 'Login failed. Check your email and password.');
-      }
+      const payload = await apiRequest('/api/auth/login', 'POST', {
+        username: String(input.username || ''),
+        password: String(input.password || ''),
+      }, true);
+      if (typeof payload?.token !== 'string') throw new Error('The API did not return an authentication token.');
+      sessionStorage.setItem(TOKEN_KEY, payload.token);
+      sessionStorage.setItem(EXPIRY_KEY, String(Date.now() + Number(payload.expiresIn || 28800) * 1000));
       return { code: 1 };
     }
 
     if (channel === IPC.Logout) {
-      await supabase.auth.signOut();
+      sessionStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem(EXPIRY_KEY);
       return { code: 1 };
     }
 
-    if (channel === IPC.getAllPlaystations) {
-      return { code: 1, msg: await callRpc('get_all_playstations') };
-    }
+    if (channel === IPC.getAllPlaystations) return { code: 1, msg: await apiRequest('/api/consoles') };
 
     if (channel === IPC.createPlaystation) {
-      return { code: 1, msg: await callRpc('create_playstation', { p_input: input }) };
+      const created = await apiRequest('/api/consoles', 'POST', input);
+      const consoles = await apiRequest('/api/consoles');
+      return { code: 1, msg: consoles.find((item: any) => Number(item.PlayStationID) === Number(created.id)) };
     }
 
     if (channel === IPC.getSession) {
-      const { data, error } = await supabase
-        .from('sessions')
-        .select(
-          'SessionID:sessionid, PlayStationID:playstationid, PlayersNumber:playersnumber, DurationMinutes:durationminutes, StartTime:starttime, GrossAmount:grossamount, DiscountPercent:discountpercent, DiscountAmount:discountamount, TotalAmount:totalamount, PerPersonAmount:perpersonamount, HourlyRate:hourlyrate, HalfHourRate:halfhourrate'
-        )
-        .eq('playstationid', Number(input.PlayStationID))
-        .is('endtime', null)
-        .order('sessionid', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (error) throw new Error(error.message);
-      return data
-        ? { code: 1, msg: data }
+      const session = await apiRequest(`/api/consoles/${Number(input.PlayStationID)}/session`);
+      return session
+        ? { code: 1, msg: session }
         : { code: 0, msg: 'No active session found for this console.' };
     }
 
-    if (channel === IPC.Reserve) return { code: 1, msg: await callRpc('reserve_session', { p_input: input }) };
-    if (channel === IPC.End) return { code: 1, msg: await callRpc('end_session', { p_input: input }) };
-    if (channel === IPC.AddPlayers) return { code: 1, msg: await callRpc('add_players', { p_input: input }) };
-    if (channel === IPC.ExtendTime) return { code: 1, msg: await callRpc('extend_time', { p_input: input }) };
+    if (channel === IPC.Reserve) return { code: 1, msg: await apiRequest('/api/sessions/reserve', 'POST', input) };
+    if (channel === IPC.End) return { code: 1, msg: await apiRequest('/api/sessions/end', 'POST', input) };
+    if (channel === IPC.AddPlayers) return { code: 1, msg: await apiRequest('/api/sessions/add-players', 'POST', input) };
+    if (channel === IPC.ExtendTime) return { code: 1, msg: await apiRequest('/api/sessions/extend', 'POST', input) };
+
     if (channel === IPC.UpdateRates) {
-      return {
-        code: 1,
-        msg: await callRpc('update_rates', {
-          p_playstation_id: Number(input.PlayStationID),
-          p_rates: input.rates,
-        }),
-      };
+      return { code: 1, msg: await apiRequest(`/api/consoles/${Number(input.PlayStationID)}/rates`, 'PUT', { rates: input.rates }) };
     }
-    if (channel === IPC.Delete) {
-      return {
-        code: 1,
-        msg: await callRpc('delete_playstation', { p_playstation_id: Number(input.PlayStationID) }),
-      };
-    }
+    if (channel === IPC.Delete) return { code: 1, msg: await apiRequest(`/api/consoles/${Number(input.PlayStationID)}`, 'DELETE') };
+
     if (channel === IPC.GetLedger) {
-      return {
-        code: 1,
-        msg: await callRpc('get_ledger', {
-          p_from: String(input.from || ''),
-          p_to: String(input.to || ''),
-        }),
-      };
+      const params = new URLSearchParams({ from: String(input.from || ''), to: String(input.to || '') });
+      return { code: 1, msg: await apiRequest(`/api/ledger?${params.toString()}`) };
     }
     if (channel === IPC.GetBillingHistory) {
-      return {
-        code: 1,
-        msg: await callRpc('get_billing_history', { p_session_id: Number(input.SessionID) }),
-      };
+      return { code: 1, msg: await apiRequest(`/api/ledger/${Number(input.SessionID)}/history`) };
     }
-    if (channel === IPC.EditBilling) return { code: 1, msg: await callRpc('edit_billing', { p_input: input }) };
+    if (channel === IPC.EditBilling) {
+      return { code: 1, msg: await apiRequest(`/api/ledger/${Number(input.BillingID)}`, 'PUT', input) };
+    }
     if (channel === IPC.DeleteBilling) {
-      return {
-        code: 1,
-        msg: await callRpc('delete_billing', {
-          p_billing_id: Number(input.BillingID),
-          p_reason: String(input.reason || ''),
-        }),
-      };
+      return { code: 1, msg: await apiRequest(`/api/ledger/${Number(input.BillingID)}`, 'DELETE', { reason: input.reason || '' }) };
     }
     if (channel === IPC.Reset) {
-      return {
-        code: 1,
-        msg: await callRpc('admin_reset', { p_confirmation: String(input.confirmation || '') }),
-      };
+      return { code: 1, msg: await apiRequest('/api/admin/reset', 'POST', { confirmation: String(input.confirmation || '') }) };
     }
 
     return { code: 0, msg: `Unsupported browser operation: ${channel}` };

@@ -80,7 +80,7 @@ const Admin: React.FC = () => {
         <section className="rounded-2xl border border-neutral-800 bg-neutral-950 p-4 sm:p-5">
           <h2 className="text-lg font-semibold">Delete a console</h2>
           <p className="mt-1 text-sm text-neutral-500">
-            Only available consoles can be removed. Historical session and billing records remain in Azure SQL.
+            Only available consoles can be removed. Historical session and billing records remain in Supabase PostgreSQL.
           </p>
 
           <label className="mb-1.5 mt-5 block text-sm text-neutral-400" htmlFor="delete-console">

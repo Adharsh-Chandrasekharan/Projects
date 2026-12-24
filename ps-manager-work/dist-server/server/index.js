@@ -9,9 +9,9 @@ const cors_1 = __importDefault(require("cors"));
 const helmet_1 = __importDefault(require("helmet"));
 const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
 const node_crypto_1 = require("node:crypto");
-const sqlServer_1 = require("../electron/sqlServer");
+const postgres_1 = require("../electron/postgres");
 const app = (0, express_1.default)();
-const db = new sqlServer_1.SqlServer();
+const db = new postgres_1.PostgresDatabase();
 const PORT = Number(process.env.PORT || 8080);
 const JWT_SECRET = process.env.JWT_SECRET || '';
 const ADMIN_USERNAME = process.env.API_ADMIN_USERNAME || '';
@@ -19,7 +19,7 @@ const ADMIN_PASSWORD = process.env.API_ADMIN_PASSWORD || '';
 if (!JWT_SECRET || !ADMIN_USERNAME || !ADMIN_PASSWORD) {
     throw new Error('API authentication environment variables are missing.');
 }
-const allowedOrigins = (process.env.WEB_ORIGIN || 'http://localhost:5173').split(',').map(value => value.trim());
+const allowedOrigins = (process.env.WEB_ORIGIN || 'http://localhost:5173,capacitor://localhost,https://localhost,http://localhost').split(',').map(value => value.trim());
 app.use((0, helmet_1.default)());
 app.use((0, cors_1.default)({
     origin(origin, callback) {
@@ -58,7 +58,7 @@ function asyncRoute(handler) {
 }
 // Public health check
 app.get('/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'GRINDxGAMING API' });
+    res.json({ status: 'ok', service: 'GRINDxGAMING API', database: 'Supabase PostgreSQL' });
 });
 // Login
 app.post('/api/auth/login', (req, res) => {

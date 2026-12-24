@@ -77,7 +77,7 @@ const ConsolePage: React.FC = () => {
       showError(result.message);
       return;
     }
-    toast.success('Session ended. Billing record saved to Azure SQL.');
+    toast.success('Session ended. Billing record saved to Supabase PostgreSQL.');
   };
 
   const handleAddPlayer = async () => {

@@ -2,15 +2,19 @@ import { IPC } from "../../common/constants";
 
 export async function confirmPassword(password: string) {
   try {
-    const oldPassResponse = await window.ipcRenderer.invoke(IPC.getPass);
+    const response = await window.ipcRenderer.invoke(IPC.Login, {
+      username: 'admin',
+      password,
+    });
 
-    if (oldPassResponse.code === 1 && oldPassResponse.password === password) {
-      return true;
-    } else {
-      return false;
-    }
+    console.log('[Admin password check]', {
+      code: response?.code,
+      message: response?.msg,
+    });
+
+    return response?.code === 1;
   } catch (error) {
-    console.error('Error confirming password:', error);
+    console.error('[Admin password check failed]', error);
     return false;
   }
 }

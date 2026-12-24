@@ -25,7 +25,7 @@ const SessionAlarm: React.FC = () => {
   const activeAlarmKeys = useRef<Set<string>>(new Set());
 
   // Timer/alarm checks use the already-loaded Redux data. This local
-  // one-second check never calls the API or Azure SQL.
+  // one-second check never calls the API or Supabase PostgreSQL.
   useEffect(() => {
     const activeSessions = playstations.filter(
       (item): item is Playstation & { StartTime: string; ActiveDurationMinutes: number } =>

@@ -1,25 +1,31 @@
+/*
+  PostgreSQL diagnostics for Supabase.
+  Run these statements in Supabase SQL Editor.
+*/
 
-
--- Identify blocking queries
+-- Active queries and lock waits (requires pg_stat_activity visibility).
 SELECT
-    r.session_id,
-    r.blocking_session_id,
-    r.status,
-    r.wait_type,
-    r.wait_time AS wait_time_ms,
-    r.wait_resource,
-    DB_NAME(r.database_id) AS database_name,
-    s.host_name,
-    s.program_name,
-    s.login_name,
-    txt.text AS sql_text
-FROM sys.dm_exec_requests r
-JOIN sys.dm_exec_sessions s
-    ON r.session_id = s.session_id
-OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) txt
-WHERE r.database_id = DB_ID('PlayStationManager')
-ORDER BY r.blocking_session_id DESC;
+  pid,
+  usename,
+  application_name,
+  state,
+  wait_event_type,
+  wait_event,
+  query_start,
+  now() - query_start AS query_duration,
+  query
+FROM pg_stat_activity
+WHERE datname = current_database()
+  AND pid <> pg_backend_pid()
+ORDER BY query_start NULLS LAST;
 
--- Check open transactions
-DBCC OPENTRAN('PlayStationManager');
-GO
+-- Locks that are currently not granted.
+SELECT
+  locktype,
+  relation::regclass AS relation,
+  mode,
+  granted,
+  pid
+FROM pg_locks
+WHERE NOT granted
+ORDER BY pid;

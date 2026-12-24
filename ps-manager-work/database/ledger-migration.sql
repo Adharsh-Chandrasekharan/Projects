@@ -1,52 +1,48 @@
 /*
-  GRINDxGAMING Ledger migration
-  Run once against PlayStationManager in Azure SQL / SSMS.
-  Existing Billing rows are preserved and become current rows.
+  GRINDxGAMING Ledger migration — Supabase PostgreSQL
+  Safe to run once or repeatedly against the existing public schema.
+  Existing billing rows are preserved.
 */
-IF COL_LENGTH('dbo.Billing', 'IsDeleted') IS NULL
+
+ALTER TABLE public.billing
+  ADD COLUMN IF NOT EXISTS isdeleted BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE public.billing
+  ADD COLUMN IF NOT EXISTS replacesbillingid BIGINT NULL;
+
+ALTER TABLE public.billing
+  ADD COLUMN IF NOT EXISTS editreason VARCHAR(500) NULL;
+
+DO $$
 BEGIN
-    ALTER TABLE dbo.Billing
-      ADD IsDeleted BIT NOT NULL
-        CONSTRAINT DF_Billing_IsDeleted DEFAULT (0) WITH VALUES;
-END;
-GO
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conname = 'fk_billing_replacesbilling'
+      AND conrelid = 'public.billing'::regclass
+  ) THEN
+    ALTER TABLE public.billing
+      ADD CONSTRAINT fk_billing_replacesbilling
+      FOREIGN KEY (replacesbillingid)
+      REFERENCES public.billing(billingid);
+  END IF;
+END $$;
 
-IF COL_LENGTH('dbo.Billing', 'ReplacesBillingID') IS NULL
-    ALTER TABLE dbo.Billing ADD ReplacesBillingID BIGINT NULL;
-GO
+CREATE UNIQUE INDEX IF NOT EXISTS ux_billing_onecurrentversionpersession
+  ON public.billing(sessionid)
+  WHERE isdeleted = FALSE;
 
-IF COL_LENGTH('dbo.Billing', 'EditReason') IS NULL
-    ALTER TABLE dbo.Billing ADD EditReason NVARCHAR(500) NULL;
-GO
+CREATE INDEX IF NOT EXISTS ix_billing_currentsession
+  ON public.billing(sessionid, billingid DESC)
+  INCLUDE (isdeleted, totalamount);
 
-IF NOT EXISTS (
-    SELECT 1 FROM sys.foreign_keys
-    WHERE name = 'FK_Billing_ReplacesBilling'
-      AND parent_object_id = OBJECT_ID('dbo.Billing')
-)
-BEGIN
-    ALTER TABLE dbo.Billing
-      ADD CONSTRAINT FK_Billing_ReplacesBilling
-      FOREIGN KEY (ReplacesBillingID) REFERENCES dbo.Billing(BillingID);
-END;
-GO
+CREATE INDEX IF NOT EXISTS ix_billing_createdat
+  ON public.billing(createdat DESC);
 
-IF NOT EXISTS (
-    SELECT 1 FROM sys.indexes
-    WHERE name = 'UX_Billing_OneCurrentVersionPerSession'
-      AND object_id = OBJECT_ID('dbo.Billing')
-)
-BEGIN
-    CREATE UNIQUE INDEX UX_Billing_OneCurrentVersionPerSession
-      ON dbo.Billing(SessionID) WHERE IsDeleted = 0;
-END;
-GO
-
-IF NOT EXISTS (
-    SELECT 1 FROM sys.indexes
-    WHERE name = 'IX_Billing_CurrentSession'
-      AND object_id = OBJECT_ID('dbo.Billing')
-)
-    CREATE INDEX IX_Billing_CurrentSession
-      ON dbo.Billing(SessionID, BillingID DESC) INCLUDE (IsDeleted, TotalAmount);
-GO
+-- The application stores timestamp-without-time-zone values in India local time.
+ALTER TABLE public.playstations
+  ALTER COLUMN createdat SET DEFAULT timezone('Asia/Kolkata', CURRENT_TIMESTAMP);
+ALTER TABLE public.sessions
+  ALTER COLUMN createdat SET DEFAULT timezone('Asia/Kolkata', CURRENT_TIMESTAMP);
+ALTER TABLE public.billing
+  ALTER COLUMN createdat SET DEFAULT timezone('Asia/Kolkata', CURRENT_TIMESTAMP);

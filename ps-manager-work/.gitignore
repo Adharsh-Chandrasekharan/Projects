@@ -25,5 +25,6 @@ release
 *.sln
 *.sw?
 
-# Local SQL Server credentials
+# Local environment credentials
 .env
+\n# Environment files and credentials\n.env.*\n!.env.example\n\n# Build output\ndist-server\nandroid/.gradle\nandroid/local.properties\n

@@ -6,10 +6,10 @@ import cors from 'cors';
 import helmet from 'helmet';
 import jwt from 'jsonwebtoken';
 import { timingSafeEqual } from 'node:crypto';
-import { SqlServer } from '../electron/sqlServer';
+import { PostgresDatabase } from '../electron/postgres';
 
 const app = express();
-const db = new SqlServer();
+const db = new PostgresDatabase();
 
 const PORT = Number(process.env.PORT || 8080);
 const JWT_SECRET = process.env.JWT_SECRET || '';
@@ -21,7 +21,7 @@ if (!JWT_SECRET || !ADMIN_USERNAME || !ADMIN_PASSWORD) {
 }
 
 const allowedOrigins = (
-  process.env.WEB_ORIGIN || 'http://localhost:5173'
+  process.env.WEB_ORIGIN || 'http://localhost:5173,capacitor://localhost,https://localhost,http://localhost'
 ).split(',').map(value => value.trim());
 
 app.use(helmet());
@@ -76,7 +76,7 @@ function asyncRoute(
 
 // Public health check
 app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'GRINDxGAMING API' });
+  res.json({ status: 'ok', service: 'GRINDxGAMING API', database: 'Supabase PostgreSQL' });
 });
 
 // Login
@@ -222,7 +222,9 @@ app.use((
   res: Response,
   _next: NextFunction
 ) => {
-  console.error('[API ERROR]', error.message);
+  console.error('[API ERROR]', error);
+console.error('[API ERROR MESSAGE]', error?.message);
+console.error('[API ERROR STACK]', error?.stack);
   res.status(400).json({ message: error.message || 'Request failed.' });
 });
 

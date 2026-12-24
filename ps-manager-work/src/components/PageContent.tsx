@@ -9,7 +9,7 @@ const Content: React.FC = () => {
   useEffect(() => {
     const refresh = async () => {
       const result = await getAllPlaystations();
-      setDatabaseError(result.success ? '' : (result.message || 'Could not connect to Azure SQL.'));
+      setDatabaseError(result.success ? '' : (result.message || 'Could not connect to the API or Supabase PostgreSQL.'));
     };
     // Load once per app session. Returning to Home reuses Redux data.
     if (!hasLoaded) void refresh();
@@ -19,9 +19,9 @@ const Content: React.FC = () => {
     return (
       <div className="flex flex-1 items-center justify-center rounded-2xl border border-amber-900/60 bg-amber-950/20 p-8 text-center">
         <div className="max-w-xl">
-          <p className="text-lg font-semibold text-amber-200">Azure SQL connection required</p>
+          <p className="text-lg font-semibold text-amber-200">Database connection required</p>
           <p className="mt-2 break-words text-sm text-neutral-400">{databaseError}</p>
-          <p className="mt-3 text-xs text-neutral-500">If this is a login failure: reset the Azure SQL admin password and copy it into .env SQL_PASSWORD, and ensure “Support only Microsoft Entra authentication” is OFF. Also allow your client IP on the SQL firewall and run database/schema-azure.sql. Refresh the page after the database connection is restored.</p>
+          <p className="mt-3 text-xs text-neutral-500">Check that the Express API is running and that its DATABASE_URL points to your Supabase PostgreSQL connection string. Also verify API_BASE_URL / VITE_API_BASE_URL in the client configuration, then refresh the page.</p>
         </div>
       </div>
     );
