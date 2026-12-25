@@ -19,7 +19,7 @@ const ADMIN_PASSWORD = process.env.API_ADMIN_PASSWORD || '';
 if (!JWT_SECRET || !ADMIN_USERNAME || !ADMIN_PASSWORD) {
     throw new Error('API authentication environment variables are missing.');
 }
-const allowedOrigins = (process.env.WEB_ORIGIN || 'http://localhost:5173,capacitor://localhost,https://localhost,http://localhost').split(',').map(value => value.trim());
+const allowedOrigins = (process.env.WEB_ORIGIN || 'http://localhost:5173,capacitor://localhost,https://localhost,http://localhost').split(',').map(value => value.trim()).filter(Boolean);
 app.use((0, helmet_1.default)());
 app.use((0, cors_1.default)({
     origin(origin, callback) {
@@ -36,7 +36,7 @@ function safeEqual(a, b) {
     const left = Buffer.from(a);
     const right = Buffer.from(b);
     return left.length === right.length &&
-        (0, node_crypto_1.timingSafeEqual)(left, right);
+        (0, node_crypto_1.timingSafeEqual)(new Uint8Array(left), new Uint8Array(right));
 }
 function authenticate(req, res, next) {
     const header = req.headers.authorization;
@@ -152,16 +152,23 @@ app.get('/api/health/database', asyncRoute(async (_req, res) => {
     res.json({ status: 'connected' });
 }));
 app.use((error, _req, res, _next) => {
-    console.error('[API ERROR]', error.message);
+    console.error('[API ERROR]', error);
+    console.error('[API ERROR MESSAGE]', error?.message);
+    console.error('[API ERROR STACK]', error?.stack);
     res.status(400).json({ message: error.message || 'Request failed.' });
 });
-const server = app.listen(PORT, () => {
-    console.log(`[API] GRINDxGAMING API running on port ${PORT}`);
-});
-async function shutdown() {
-    server.close();
-    await db.close().catch(console.error);
-    process.exit(0);
+// Export the Express app for Vercel serverless functions.
+// Start a standalone listener only when this file is executed directly.
+exports.default = app;
+if (require.main === module) {
+    const server = app.listen(PORT, () => {
+        console.log(`[API] GRINDxGAMING API running on port ${PORT}`);
+    });
+    async function shutdown() {
+        server.close();
+        await db.close().catch(console.error);
+        process.exit(0);
+    }
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
 }
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);

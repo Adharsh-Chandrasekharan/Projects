@@ -21,7 +21,7 @@ const Content: React.FC = () => {
         <div className="max-w-xl">
           <p className="text-lg font-semibold text-amber-200">Database connection required</p>
           <p className="mt-2 break-words text-sm text-neutral-400">{databaseError}</p>
-          <p className="mt-3 text-xs text-neutral-500">Check that the Express API is running and that its DATABASE_URL points to your Supabase PostgreSQL connection string. Also verify API_BASE_URL / VITE_API_BASE_URL in the client configuration, then refresh the page.</p>
+          <p className="mt-3 text-xs text-neutral-500">Check that the Express API is deployed and that SUPABASE_URL and SUPABASE_SECRET_KEY are configured on the API host. For the Vercel website, leave VITE_API_BASE_URL unset so requests use the same domain, then refresh the page.</p>
         </div>
       </div>
     );

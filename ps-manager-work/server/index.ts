@@ -22,7 +22,7 @@ if (!JWT_SECRET || !ADMIN_USERNAME || !ADMIN_PASSWORD) {
 
 const allowedOrigins = (
   process.env.WEB_ORIGIN || 'http://localhost:5173,capacitor://localhost,https://localhost,http://localhost'
-).split(',').map(value => value.trim());
+).split(',').map(value => value.trim()).filter(Boolean);
 
 app.use(helmet());
 
@@ -44,7 +44,10 @@ function safeEqual(a: string, b: string): boolean {
   const right = Buffer.from(b);
 
   return left.length === right.length &&
-    timingSafeEqual(left, right);
+  timingSafeEqual(
+    new Uint8Array(left),
+    new Uint8Array(right)
+  );
 }
 
 function authenticate(
@@ -228,15 +231,21 @@ console.error('[API ERROR STACK]', error?.stack);
   res.status(400).json({ message: error.message || 'Request failed.' });
 });
 
-const server = app.listen(PORT, () => {
-  console.log(`[API] GRINDxGAMING API running on port ${PORT}`);
-});
+// Export the Express app for Vercel serverless functions.
+// Start a standalone listener only when this file is executed directly.
+export default app;
 
-async function shutdown() {
-  server.close();
-  await db.close().catch(console.error);
-  process.exit(0);
+if (require.main === module) {
+  const server = app.listen(PORT, () => {
+    console.log(`[API] GRINDxGAMING API running on port ${PORT}`);
+  });
+
+  async function shutdown() {
+    server.close();
+    await db.close().catch(console.error);
+    process.exit(0);
+  }
+
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
-
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);

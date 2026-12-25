@@ -3,6 +3,8 @@ import { IPC } from '../../common/constants';
 type Result = { code: number; msg?: any; authenticated?: boolean };
 
 const listeners = new Map<string, Set<(...args: any[]) => void>>();
+// Empty means same-origin (Vercel frontend + API in one deployment).
+// Set VITE_API_BASE_URL only for clients such as the installed Android app.
 const API_BASE_URL = String(import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 const TOKEN_KEY = 'grindxgaming_api_token';
 const EXPIRY_KEY = 'grindxgaming_api_token_expiry';
@@ -23,10 +25,6 @@ function getToken(): string {
 }
 
 async function apiRequest(path: string, method = 'GET', body?: unknown, publicRoute = false) {
-  if (!API_BASE_URL) {
-    throw new Error('API URL is not configured. Set VITE_API_BASE_URL before building the web or Android app.');
-  }
-
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const token = getToken();
   if (!publicRoute && token) headers.Authorization = `Bearer ${token}`;
