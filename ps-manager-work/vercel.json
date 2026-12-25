@@ -1,3 +1,4 @@
+
 {
   "version": 2,
   "buildCommand": "npm run build:web",
@@ -8,7 +9,13 @@
     }
   },
   "rewrites": [
-    { "source": "/health", "destination": "/api/health" },
-    { "source": "/(.*)", "destination": "/index.html" }
+    {
+      "source": "/health",
+      "destination": "/api/health"
+    },
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
+    }
   ]
 }
