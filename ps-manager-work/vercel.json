@@ -1,10 +1,10 @@
-
 {
   "version": 2,
-  "buildCommand": "npm run build:web",
+  "buildCommand": "npm run build:api && npm run build:web",
   "outputDirectory": "dist",
   "functions": {
-    "api/[...path].ts": {
+    "api/[...path].js": {
+      "includeFiles": "dist-server/**",
       "maxDuration": 10
     }
   },
