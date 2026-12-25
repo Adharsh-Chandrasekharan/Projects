@@ -235,7 +235,7 @@ console.error('[API ERROR STACK]', error?.stack);
 // Start a standalone listener only when this file is executed directly.
 export default app;
 
-if (require.main === module) {
+if (typeof require !== 'undefined' && require.main === module) {
   const server = app.listen(PORT, () => {
     console.log(`[API] GRINDxGAMING API running on port ${PORT}`);
   });

@@ -160,7 +160,7 @@ app.use((error, _req, res, _next) => {
 // Export the Express app for Vercel serverless functions.
 // Start a standalone listener only when this file is executed directly.
 exports.default = app;
-if (require.main === module) {
+if (typeof require !== 'undefined' && require.main === module) {
     const server = app.listen(PORT, () => {
         console.log(`[API] GRINDxGAMING API running on port ${PORT}`);
     });
