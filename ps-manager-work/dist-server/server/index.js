@@ -57,8 +57,12 @@ function asyncRoute(handler) {
     };
 }
 // Public health check
-app.get('/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'GRINDxGAMING API', database: 'Supabase PostgreSQL' });
+app.get(['/health', '/api/health'], (_req, res) => {
+    res.json({
+        status: 'ok',
+        service: 'GRINDxGAMING API',
+        database: 'Supabase PostgreSQL'
+    });
 });
 // Login
 app.post('/api/auth/login', (req, res) => {
