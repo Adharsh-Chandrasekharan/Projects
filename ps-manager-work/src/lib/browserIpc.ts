@@ -14,6 +14,12 @@ type Result = {
 
 const listeners = new Map<string, Set<(...args: any[]) => void>>();
 
+function emit(channel: string, ...args: any[]) {
+  listeners.get(channel)?.forEach((listener) => {
+    listener(...args);
+  });
+}
+
 // Empty means same-origin (Vercel frontend + API in one deployment).
 // Set VITE_API_BASE_URL only for clients such as the installed Android app.
 const API_BASE_URL = String(import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
