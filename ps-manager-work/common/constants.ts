@@ -21,6 +21,7 @@ export const IPC = {
   AuthStatus: 'API Auth Status',
   Logout: 'API Logout',
   AuthExpired: 'API Auth Expired',
+  VerifyPassword: 'API Verify Password',
 } as const;
 
 export const lables = {

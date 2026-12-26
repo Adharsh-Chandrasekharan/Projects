@@ -5,8 +5,10 @@ import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
 import { timingSafeEqual } from 'node:crypto';
 import { PostgresDatabase } from '../electron/postgres';
+
 
 const app = express();
 const db = new PostgresDatabase();
@@ -16,8 +18,8 @@ const JWT_SECRET = process.env.JWT_SECRET || '';
 const ADMIN_USERNAME = process.env.API_ADMIN_USERNAME || '';
 const ADMIN_PASSWORD = process.env.API_ADMIN_PASSWORD || '';
 
-if (!JWT_SECRET || !ADMIN_USERNAME || !ADMIN_PASSWORD) {
-  throw new Error('API authentication environment variables are missing.');
+if (!JWT_SECRET) {
+  throw new Error('JWT_SECRET is missing.');
 }
 
 const allowedOrigins = (
@@ -50,6 +52,18 @@ function safeEqual(a: string, b: string): boolean {
   );
 }
 
+type UserRole = 'owner' | 'partner';
+
+type AuthClaims = {
+  sub: string;
+  role: UserRole;
+  userId: string;
+};
+
+function getAuth(req: Request): AuthClaims | undefined {
+  return (req as Request & { auth?: AuthClaims }).auth;
+}
+
 function authenticate(
   req: Request,
   res: Response,
@@ -62,11 +76,41 @@ function authenticate(
   }
 
   try {
-    jwt.verify(header.slice(7), JWT_SECRET);
+    const decoded = jwt.verify(header.slice(7), JWT_SECRET);
+
+    if (
+      typeof decoded === 'string' ||
+      typeof decoded.sub !== 'string' ||
+      typeof decoded.userId !== 'string' ||
+      (decoded.role !== 'owner' && decoded.role !== 'partner')
+    ) {
+      return res.status(401).json({ message: 'Invalid authentication token.' });
+    }
+
+    (req as Request & { auth?: AuthClaims }).auth = {
+      sub: decoded.sub,
+      role: decoded.role,
+      userId: decoded.userId,
+    };
+
     next();
   } catch {
-    res.status(401).json({ message: 'Invalid or expired token.' });
+    return res.status(401).json({ message: 'Invalid or expired token.' });
   }
+}
+
+function requireOwner(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  if (getAuth(req)?.role !== 'owner') {
+    return res.status(403).json({
+      message: 'Owner permission required.',
+    });
+  }
+
+  next();
 }
 
 function asyncRoute(
@@ -85,30 +129,190 @@ app.get(['/health', '/api/health'], (_req, res) => {
     database: 'Supabase PostgreSQL'
   });
 });
-// Login
-app.post('/api/auth/login', (req, res) => {
-  const { username, password } = req.body || {};
+// Login: database accounts take precedence over legacy environment credentials.
+app.post('/api/auth/login', asyncRoute(async (req, res) => {
+  const username =
+    typeof req.body?.username === 'string'
+      ? req.body.username.trim()
+      : '';
 
-  if (
-    typeof username !== 'string' ||
-    typeof password !== 'string' ||
-    !safeEqual(username, ADMIN_USERNAME) ||
-    !safeEqual(password, ADMIN_PASSWORD)
-  ) {
+  const password =
+    typeof req.body?.password === 'string'
+      ? req.body.password
+      : '';
+
+  if (!username || !password) {
     return res.status(401).json({ message: 'Invalid credentials.' });
   }
 
+  let user = await db.getAppUserByUsername(username);
+
+  if (user) {
+    if (
+      !user.is_active ||
+      !(await bcrypt.compare(password, user.password_hash))
+    ) {
+      return res.status(401).json({ message: 'Invalid credentials.' });
+    }
+  } else {
+    // One-time migration of the existing environment-based owner account.
+    const isLegacyOwner =
+      !!ADMIN_USERNAME &&
+      !!ADMIN_PASSWORD &&
+      safeEqual(username, ADMIN_USERNAME) &&
+      safeEqual(password, ADMIN_PASSWORD);
+
+    if (!isLegacyOwner) {
+      return res.status(401).json({ message: 'Invalid credentials.' });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+
+    try {
+      user = await db.createAppUser({
+        username,
+        password_hash: passwordHash,
+        role: 'owner',
+      });
+    } catch {
+      // Another login may have created the account at the same time.
+      user = await db.getAppUserByUsername(username);
+
+      if (
+        !user ||
+        !user.is_active ||
+        !(await bcrypt.compare(password, user.password_hash))
+      ) {
+        return res.status(401).json({ message: 'Invalid credentials.' });
+      }
+    }
+  }
+
+  if (user.role !== 'owner' && user.role !== 'partner') {
+    return res.status(403).json({ message: 'Invalid account role.' });
+  }
+
   const token = jwt.sign(
-    { sub: ADMIN_USERNAME, role: 'admin' },
+    {
+      sub: user.username,
+      role: user.role,
+      userId: user.id,
+    },
     JWT_SECRET,
     { expiresIn: '8h' }
   );
 
-  res.json({ token, expiresIn: 28800 });
-});
+  res.json({
+    token,
+    expiresIn: 28800,
+    user: {
+      username: user.username,
+      role: user.role,
+    },
+  });
+}));
+
+
 
 // All following routes require authentication
 app.use('/api', authenticate);
+
+// Verify the password of the currently authenticated account.
+// This does not create a new token or change the current session.
+app.post('/api/auth/verify-password', asyncRoute(async (req, res) => {
+  const auth = getAuth(req);
+
+  if (!auth?.userId) {
+    return res.status(401).json({
+      message: 'Authentication required.',
+    });
+  }
+
+  const password =
+    typeof req.body?.password === 'string'
+      ? req.body.password
+      : '';
+
+  if (!password) {
+    return res.status(400).json({
+      valid: false,
+      message: 'Password is required.',
+    });
+  }
+
+  const user = await db.getAppUserById(auth.userId);
+
+  if (
+    !user ||
+    !user.is_active ||
+    !(await bcrypt.compare(password, user.password_hash))
+  ) {
+    return res.status(200).json({ valid: false });
+  }
+
+  return res.json({ valid: true });
+}));
+
+// Return the currently authenticated account and role.
+app.get('/api/auth/me', (req, res) => {
+  const auth = getAuth(req);
+
+  res.json({
+    user: {
+      username: auth?.sub,
+      role: auth?.role,
+    },
+  });
+});
+
+// Create a partner account. Only an owner can do this.
+app.post('/api/admin/users', requireOwner, asyncRoute(async (req, res) => {
+  const username =
+    typeof req.body?.username === 'string'
+      ? req.body.username.trim()
+      : '';
+
+  const password =
+    typeof req.body?.password === 'string'
+      ? req.body.password
+      : '';
+
+  if (!/^[A-Za-z0-9._-]{3,50}$/.test(username)) {
+    return res.status(400).json({
+      message: 'Username must be 3–50 characters and contain only letters, numbers, dots, underscores or hyphens.',
+    });
+  }
+
+  if (password.length < 12) {
+    return res.status(400).json({
+      message: 'Password must contain at least 12 characters.',
+    });
+  }
+
+  const existing = await db.getAppUserByUsername(username);
+
+  if (existing) {
+    return res.status(409).json({
+      message: 'That username already exists.',
+    });
+  }
+
+  const passwordHash = await bcrypt.hash(password, 12);
+
+  const user = await db.createAppUser({
+    username,
+    password_hash: passwordHash,
+    role: 'partner',
+  });
+
+  res.status(201).json({
+    success: true,
+    user: {
+      username: user.username,
+      role: user.role,
+    },
+  });
+}));
 
 // Get all consoles
 app.get('/api/consoles', asyncRoute(async (_req, res) => {
@@ -167,7 +371,7 @@ app.delete('/api/ledger/:billingId', asyncRoute(async (req, res) => {
 
 // Reset all data. This is deliberately protected by JWT authentication
 // and requires an explicit confirmation phrase from the administrator.
-app.post('/api/admin/reset', asyncRoute(async (req, res) => {
+app.post('/api/admin/reset', requireOwner, asyncRoute(async (req, res) => {
   if (req.body?.confirmation !== 'RESET ALL DATA') {
     return res.status(400).json({ message: 'Explicit reset confirmation is required.' });
   }

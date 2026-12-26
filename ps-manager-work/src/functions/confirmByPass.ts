@@ -1,20 +1,16 @@
-import { IPC } from "../../common/constants";
 
-export async function confirmPassword(password: string) {
+import { IPC } from '../../common/constants';
+
+export async function confirmPassword(password: string): Promise<boolean> {
   try {
-    const response = await window.ipcRenderer.invoke(IPC.Login, {
-      username: 'admin',
-      password,
-    });
+    const response = await window.ipcRenderer.invoke(
+      IPC.VerifyPassword,
+      { password }
+    );
 
-    console.log('[Admin password check]', {
-      code: response?.code,
-      message: response?.msg,
-    });
-
-    return response?.code === 1;
+    return response?.code === 1 && response?.msg?.valid === true;
   } catch (error) {
-    console.error('[Admin password check failed]', error);
+    console.error('Password verification failed:', error);
     return false;
   }
 }

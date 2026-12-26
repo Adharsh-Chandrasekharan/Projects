@@ -28,7 +28,7 @@ const AddModal: React.FC<AddModalProps> = ({ closeModal }) => {
       return;
     }
     if (!(await confirmPassword(password))) {
-      toast.error('Invalid admin password.');
+      toast.error('Invalid account password.');
       return;
     }
     setSaving(true);
@@ -64,7 +64,12 @@ const AddModal: React.FC<AddModalProps> = ({ closeModal }) => {
         <RateEditor rates={rates} onChange={setRates} />
       </div>
       <div>
-        <PasswordInput label="Confirm admin password" value={password} onChange={(event) => setPassword(event.target.value)} className="w-full rounded-lg bg-neutral-950 p-2 text-white" />
+      <PasswordInput
+  label="Confirm your account password"
+  value={password}
+  onChange={(event) => setPassword(event.target.value)}
+  className="w-full rounded-lg bg-neutral-950 p-2 text-white"
+/>
       </div>
       <Button type="button" disabled={saving} onClick={handleCreate} className="mt-1 bg-gradient-to-r from-sky-700 to-fuchsia-700 disabled:opacity-60">
         {saving ? 'Adding console…' : 'Add console'}

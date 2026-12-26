@@ -38,6 +38,7 @@
     "@radix-ui/react-dialog": "^1.0.4",
     "@reduxjs/toolkit": "^1.9.5",
     "@supabase/supabase-js": "^2.121.0",
+    "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
     "dotenv": "^18.0.10",
     "electron-json-storage": "^4.6.0",

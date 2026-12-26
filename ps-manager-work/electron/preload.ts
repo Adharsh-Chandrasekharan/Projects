@@ -1,11 +1,63 @@
-import { contextBridge, ipcRenderer, IpcRendererEvent } from 'electron';
+
+import {
+  contextBridge,
+  ipcRenderer,
+  IpcRendererEvent,
+} from 'electron';
+
+import { IPC } from '../common/constants';
+
+const allowedInvokeChannels = new Set<string>(
+  [
+    IPC.AuthStatus,
+    IPC.Login,
+    IPC.Logout,
+    IPC.VerifyPassword,
+    IPC.getAllPlaystations,
+    IPC.createPlaystation,
+    IPC.getSession,
+    IPC.Reserve,
+    IPC.End,
+    IPC.AddPlayers,
+    IPC.ExtendTime,
+    IPC.UpdateRates,
+    IPC.Delete,
+    IPC.GetLedger,
+    IPC.GetBillingHistory,
+    IPC.EditBilling,
+    IPC.DeleteBilling,
+    IPC.Reset,
+  ]
+);
 
 contextBridge.exposeInMainWorld('ipcRenderer', {
-  invoke: (channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, ...args),
+  invoke: (channel: string, ...args: unknown[]) => {
+    if (!allowedInvokeChannels.has(channel)) {
+      return Promise.reject(
+        new Error(`IPC channel not allowed: ${channel}`)
+      );
+    }
 
-  on: (channel: string, listener: (...args: unknown[]) => void) => {
-    const wrapped = (_event: IpcRendererEvent, ...args: unknown[]) => listener(...args);
+    return ipcRenderer.invoke(channel, ...args);
+  },
+
+  on: (
+    channel: string,
+    listener: (...args: unknown[]) => void
+  ) => {
+    if (channel !== IPC.AuthExpired) {
+      throw new Error(`IPC event not allowed: ${channel}`);
+    }
+
+    const wrapped = (
+      _event: IpcRendererEvent,
+      ...args: unknown[]
+    ) => listener(...args);
+
     ipcRenderer.on(channel, wrapped);
-    return () => ipcRenderer.removeListener(channel, wrapped);
+
+    return () => {
+      ipcRenderer.removeListener(channel, wrapped);
+    };
   },
 });

@@ -79,6 +79,47 @@ export class PostgresDatabase {
     return data as T;
   }
 
+    async getAppUserByUsername(username: string): Promise<any | null> {
+    const { data, error } = await this.getClient()
+      .from('app_users')
+      .select('id, username, password_hash, role, is_active')
+      .eq('username', username)
+      .maybeSingle();
+
+    if (error) throw new Error(error.message || 'Could not retrieve user.');
+    return data;
+  }
+
+  async getAppUserById(id: string): Promise<any | null> {
+    const { data, error } = await this.getClient()
+      .from('app_users')
+      .select('id, username, password_hash, role, is_active')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (error) throw new Error(error.message || 'Could not retrieve user.');
+    return data;
+  }
+
+  async createAppUser(user: {
+    username: string;
+    password_hash: string;
+    role: 'owner' | 'partner';
+  }): Promise<any> {
+    const { data, error } = await this.getClient()
+      .from('app_users')
+      .insert({
+        username: user.username,
+        password_hash: user.password_hash,
+        role: user.role,
+      })
+      .select('id, username, role, is_active')
+      .single();
+
+    if (error) throw new Error(error.message || 'Could not create user.');
+    return data;
+  }
+
   async connect(): Promise<void> {
     await this.rpc('health');
   }

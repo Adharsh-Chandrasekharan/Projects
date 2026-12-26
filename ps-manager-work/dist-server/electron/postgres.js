@@ -56,6 +56,40 @@ class PostgresDatabase {
             throw new Error(error.message || `Supabase operation failed: ${action}`);
         return data;
     }
+    async getAppUserByUsername(username) {
+        const { data, error } = await this.getClient()
+            .from('app_users')
+            .select('id, username, password_hash, role, is_active')
+            .eq('username', username)
+            .maybeSingle();
+        if (error)
+            throw new Error(error.message || 'Could not retrieve user.');
+        return data;
+    }
+    async getAppUserById(id) {
+        const { data, error } = await this.getClient()
+            .from('app_users')
+            .select('id, username, password_hash, role, is_active')
+            .eq('id', id)
+            .maybeSingle();
+        if (error)
+            throw new Error(error.message || 'Could not retrieve user.');
+        return data;
+    }
+    async createAppUser(user) {
+        const { data, error } = await this.getClient()
+            .from('app_users')
+            .insert({
+            username: user.username,
+            password_hash: user.password_hash,
+            role: user.role,
+        })
+            .select('id, username, role, is_active')
+            .single();
+        if (error)
+            throw new Error(error.message || 'Could not create user.');
+        return data;
+    }
     async connect() {
         await this.rpc('health');
     }
