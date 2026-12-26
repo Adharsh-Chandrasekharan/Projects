@@ -1,11 +1,27 @@
 
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { Playstation } from '../types';
 
 const NOTIFICATION_ID_BASE = 1_000_000;
 const NOTIFICATION_ID_LIMIT = 2_000_000;
-const CHANNEL_ID = 'default';
+
+interface SessionAlertPlugin {
+  schedule(options: {
+    id: number;
+    expiry: number;
+    title: string;
+    body: string;
+  }): Promise<void>;
+
+  cancel(options: { id: number }): Promise<void>;
+
+  cancelStale(options: {
+    activeIds: number[];
+  }): Promise<void>;
+}
+
+const SessionAlert = registerPlugin<SessionAlertPlugin>('SessionAlert');
 
 export function getSessionExpiry(item: Playstation): number {
   if (!item.StartTime || item.ActiveDurationMinutes == null) {
@@ -50,58 +66,18 @@ export async function scheduleSessionNotification(
   const permitted = await ensureNotificationPermissions();
 
   if (!permitted) {
-    console.warn('[Session Notification] Notification permission not granted.');
+    console.warn('[Session Notification] Permission not granted.');
     return;
   }
 
   const id = getSessionNotificationId(item);
 
-    // If this session's notification was already delivered, don't alert again
-  // merely because the app was reopened after the session expired.
-  if (expiry <= Date.now()) {
-    const delivered = await LocalNotifications.getDeliveredNotifications();
-
-    if (delivered.notifications.some(notification => notification.id === id)) {
-      return;
-    }
-  }
-
-  // Remove an older pending or delivered notification for this session.
-  await LocalNotifications.cancel({
-    notifications: [{ id }],
+  await SessionAlert.schedule({
+    id,
+    expiry,
+    title: 'GRINDxGAMING - Session Time Up!',
+    body: `${item.PlayStationName}: booked gaming time has ended.`,
   });
-
-  await LocalNotifications.removeDeliveredNotificationsById({
-    ids: [id],
-  });
-
-  const deliveryTime = Math.max(expiry, Date.now() + 1500);
-
-  const result = await LocalNotifications.schedule({
-    notifications: [
-      {
-        id,
-        title: 'GRINDxGAMING — Session Time Up!',
-        body: `${item.PlayStationName}: booked gaming time has ended.`,
-        schedule: {
-          at: new Date(deliveryTime),
-          allowWhileIdle: true,
-        },
-        channelId: CHANNEL_ID,
-        autoCancel: true,
-        foreground: true,
-        isExactNotification: true,
-        extra: {
-          PlayStationID: item.PlayStationID,
-          ActiveSessionID: item.ActiveSessionID,
-        },
-      },
-    ],
-  });
-
-  if (result.warning) {
-    console.warn('[Session Notification] Scheduling warning:', result.warning);
-  }
 }
 
 export async function cancelSessionNotification(
@@ -110,14 +86,7 @@ export async function cancelSessionNotification(
   if (Capacitor.getPlatform() !== 'android') return;
 
   const id = getSessionNotificationId(item);
-
-  await LocalNotifications.cancel({
-    notifications: [{ id }],
-  });
-
-  await LocalNotifications.removeDeliveredNotificationsById({
-    ids: [id],
-  });
+  await SessionAlert.cancel({ id });
 }
 
 export async function removeStaleSessionNotifications(
@@ -125,6 +94,11 @@ export async function removeStaleSessionNotifications(
 ): Promise<void> {
   if (Capacitor.getPlatform() !== 'android') return;
 
+  const activeIds = Array.from(activeNotificationIds);
+
+  await SessionAlert.cancelStale({ activeIds });
+
+  // Also clean up any old notifications created by the previous implementation.
   const pending = await LocalNotifications.getPending();
 
   const stalePendingIds = pending.notifications

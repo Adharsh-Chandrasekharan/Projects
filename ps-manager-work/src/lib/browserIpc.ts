@@ -1,5 +1,6 @@
 
 import { IPC } from '../../common/constants';
+import { Capacitor } from '@capacitor/core';
 
 type UserRole = 'owner' | 'partner';
 
@@ -19,18 +20,24 @@ const API_BASE_URL = String(import.meta.env.VITE_API_BASE_URL || '').replace(/\/
 const TOKEN_KEY = 'grindxgaming_api_token';
 const EXPIRY_KEY = 'grindxgaming_api_token_expiry';
 
-function emit(channel: string, ...args: any[]) {
-  listeners.get(channel)?.forEach((listener) => listener(...args));
-}
+// Android keeps authentication across app restarts.
+// Web continues using sessionStorage as before.
+const isAndroid = Capacitor.getPlatform() === 'android';
+
+const authStorage: Storage = isAndroid
+  ? localStorage
+  : sessionStorage;
+
+const ANDROID_LOGIN_DURATION = 4 * 60 * 60 * 1000;
 
 function clearAuthentication() {
-  sessionStorage.removeItem(TOKEN_KEY);
-  sessionStorage.removeItem(EXPIRY_KEY);
+  authStorage.removeItem(TOKEN_KEY);
+  authStorage.removeItem(EXPIRY_KEY);
 }
 
 function getToken(): string {
-  const token = sessionStorage.getItem(TOKEN_KEY) || '';
-  const expiry = Number(sessionStorage.getItem(EXPIRY_KEY) || 0);
+  const token = authStorage.getItem(TOKEN_KEY) || '';
+  const expiry = Number(authStorage.getItem(EXPIRY_KEY) || 0);
 
   if (!token || !expiry || Date.now() >= expiry) {
     clearAuthentication();
@@ -126,10 +133,15 @@ async function invoke(channel: string, ...args: any[]): Promise<Result> {
         throw new Error('The API returned an invalid account role.');
       }
 
-      sessionStorage.setItem(TOKEN_KEY, payload.token);
-      sessionStorage.setItem(
+      authStorage.setItem(TOKEN_KEY, payload.token);
+
+      const loginDuration = isAndroid
+        ? ANDROID_LOGIN_DURATION
+        : Number(payload.expiresIn || 28800) * 1000;
+
+      authStorage.setItem(
         EXPIRY_KEY,
-        String(Date.now() + Number(payload.expiresIn || 28800) * 1000)
+        String(Date.now() + loginDuration)
       );
 
       return {
