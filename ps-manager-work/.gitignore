@@ -27,4 +27,18 @@ release
 
 # Local environment credentials
 .env
-\n# Environment files and credentials\n.env.*\n!.env.example\n\n# Build output\ndist-server\nandroid/.gradle\nandroid/local.properties\n
+
+# Environment files and credentials
+.env.*
+!.env.example
+.env
+
+# Firebase configuration and signing keys
+google-services.json
+*.jks
+*.keystore
+
+# Build output
+dist-server
+android/.gradle
+android/local.properties

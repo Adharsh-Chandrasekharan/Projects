@@ -150,7 +150,7 @@ END IF;
         'PlayersNumber', v_players, 'DurationMinutes', v_duration,
         'StartTime', to_char(v_start, 'YYYY-MM-DD"T"HH24:MI:SS'));
 
-    WHEN 'add_players' OR 'extend_time' THEN
+    WHEN 'add_players', 'extend_time' THEN
       v_id := (p_args->>'PlayStationID')::integer;
       SELECT * INTO v_session FROM public.sessions
         WHERE playstationid = v_id AND endtime IS NULL ORDER BY sessionid DESC LIMIT 1 FOR UPDATE;

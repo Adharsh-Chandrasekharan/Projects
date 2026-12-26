@@ -9,11 +9,29 @@ import { Routes, Route } from 'react-router-dom';
 import { MobileSidebarProvider } from './context/MobileSidebarContext';
 import SessionAlarm from './components/SessionAlarm';
 import { IPC } from '../common/constants';
+import { setupFirebaseMessaging } from './lib/firebaseMessaging';
 
 function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
-
+  useEffect(() => {
+    let cancelled = false;
+    let cleanup: (() => void) | undefined;
+  
+    setupFirebaseMessaging().then((removeListeners) => {
+      if (cancelled) {
+        removeListeners();
+      } else {
+        cleanup = removeListeners;
+      }
+    });
+  
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
+  }, []);
+  
   useEffect(() => {
     let mounted = true;
 
