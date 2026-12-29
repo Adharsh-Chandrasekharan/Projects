@@ -27,13 +27,17 @@ const ConsolePage: React.FC = () => {
   const [editingRates, setEditingRates] = useState(false);
   const [draftRates, setDraftRates] = useState<ConsoleRate[]>([]);
   const initialFetchAttempted = useRef(false);
+  const [fetchFailed, setFetchFailed] = useState(false);
 
   useEffect(() => {
-    // Normally Home has already loaded the console list. Fetch only once
-    // when this route is opened directly and the in-memory store is empty.
     if (!hasLoaded && !initialFetchAttempted.current) {
       initialFetchAttempted.current = true;
-      void getAllPlaystations();
+  
+      void getAllPlaystations().then((result) => {
+        if (!result.success) {
+          setFetchFailed(true);
+        }
+      });
     }
   }, [hasLoaded, getAllPlaystations]);
 
@@ -113,6 +117,14 @@ const ConsolePage: React.FC = () => {
     return <div className="flex-1 p-8 text-white">Invalid console. <button onClick={() => navigate('/')} className="text-sky-400">Go home</button></div>;
   }
 
+  if (!consoleData && !hasLoaded && !fetchFailed) {
+    return (
+      <main className="flex min-h-full flex-1 items-center justify-center bg-black p-8 text-center text-neutral-400">
+        Loading console...
+      </main>
+    );
+  }
+  
   if (!consoleData) {
     return (
       <main className="flex min-h-full flex-1 items-center justify-center bg-black p-8 text-center text-white">

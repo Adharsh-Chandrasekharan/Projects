@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Admin from './pages/Admin';
 import Ledger from './pages/Ledger';
 import MainPage from './pages/MainPage';
@@ -11,6 +11,9 @@ import { MobileSidebarProvider } from './context/MobileSidebarContext';
 import SessionAlarm from './components/SessionAlarm';
 import { IPC } from '../common/constants';
 import { setupFirebaseMessaging } from './lib/firebaseMessaging';
+import { useNavigate } from 'react-router-dom';
+import { App as CapacitorApp } from '@capacitor/app';
+import type { PluginListenerHandle } from '@capacitor/core';
 
 type UserRole = 'owner' | 'partner';
 
@@ -18,6 +21,58 @@ function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [role, setRole] = useState<UserRole | null>(null);
+
+  const navigate = useNavigate();
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+
+  useEffect(() => {
+    let active = true;
+    let listener: PluginListenerHandle | undefined;
+  
+    const handleDeepLink = (url: string) => {
+      try {
+        const parsed = new URL(url);
+  
+        if (
+          parsed.protocol !== 'grindxgaming:' ||
+          parsed.hostname !== 'console'
+        ) {
+          return;
+        }
+  
+        const consoleId = parsed.pathname.replace(/^\/+/, '');
+  
+        if (/^\d+$/.test(consoleId) && Number(consoleId) > 0) {
+          navigateRef.current(`/console/${consoleId}`);
+        }
+      } catch (error) {
+        console.warn('[Notification Navigation] Invalid deep link.', error);
+      }
+    };
+  
+    CapacitorApp.addListener('appUrlOpen', ({ url }) => {
+      if (active) handleDeepLink(url);
+    }).then((handle) => {
+      if (active) {
+        listener = handle;
+      } else {
+        void handle.remove();
+      }
+    });
+  
+    // Read the cold-start URL only once when App mounts.
+    CapacitorApp.getLaunchUrl().then((launch) => {
+      if (active && launch?.url) {
+        handleDeepLink(launch.url);
+      }
+    });
+  
+    return () => {
+      active = false;
+      void listener?.remove();
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;

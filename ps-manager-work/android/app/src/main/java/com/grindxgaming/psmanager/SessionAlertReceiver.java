@@ -21,6 +21,11 @@ import android.os.VibratorManager;
 import java.io.File;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import android.app.PendingIntent;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import java.util.Locale;
+
 public class SessionAlertReceiver extends BroadcastReceiver {
 
     @Override
@@ -56,7 +61,7 @@ public class SessionAlertReceiver extends BroadcastReceiver {
         // Keep the broadcast alive until audio playback completes.
         final PendingResult pendingResult = goAsync();
 
-        playAlertSound(context, prefs, pendingResult);
+        speakSessionAlert(context, prefs, pendingResult, intent);
     }
 
     private void showNotification(
@@ -87,7 +92,28 @@ public class SessionAlertReceiver extends BroadcastReceiver {
                 (NotificationManager) context.getSystemService(
                     Context.NOTIFICATION_SERVICE
                 );
+            int consoleId = intent.getIntExtra("consoleId", -1);
 
+            if (consoleId > 0) {
+                Intent launchIntent = new Intent(context, MainActivity.class);
+                launchIntent.setAction("com.grindxgaming.psmanager.OPEN_CONSOLE");
+                launchIntent.setData(Uri.parse("grindxgaming://console/" + consoleId));
+                launchIntent.putExtra("openConsoleId", consoleId);
+                launchIntent.setFlags(
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP |
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP |
+                    Intent.FLAG_ACTIVITY_NEW_TASK
+                );
+
+                PendingIntent contentIntent = PendingIntent.getActivity(
+                    context,
+                    id,
+                    launchIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                );
+
+                builder.setContentIntent(contentIntent);
+            }
             manager.notify(id, builder.build());
 
         } catch (Exception ignored) {
@@ -284,6 +310,201 @@ public class SessionAlertReceiver extends BroadcastReceiver {
         } catch (Exception error) {
             handler.removeCallbacks(finish);
             finish.run();
+        }
+    }
+
+    private String formatDuration(int totalMinutes) {
+        if (totalMinutes <= 0) return "";
+
+        int hours = totalMinutes / 60;
+        int minutes = totalMinutes % 60;
+
+        StringBuilder result = new StringBuilder();
+
+        if (hours > 0) {
+            result.append(hours)
+                .append(hours == 1 ? " hour" : " hours");
+        }
+
+        if (minutes > 0) {
+            if (result.length() > 0) result.append(" ");
+
+            result.append(minutes)
+                .append(minutes == 1 ? " minute" : " minutes");
+        }
+
+        return result.toString();
+    }
+
+    private void speakSessionAlert(
+        Context context,
+        android.content.SharedPreferences prefs,
+        PendingResult pendingResult,
+        Intent intent
+    ) {
+        String consoleName = intent.getStringExtra("consoleName");
+
+        if (consoleName == null || consoleName.trim().isEmpty()) {
+            consoleName = "your console";
+        }
+
+        int durationMinutes = intent.getIntExtra("durationMinutes", 0);
+        String durationText = formatDuration(durationMinutes);
+
+        String message = durationText.isEmpty()
+            ? "Your session has completed on " + consoleName
+            : durationText + " completed on " + consoleName;
+
+        AudioManager audioManager =
+            (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+
+        int notificationVolume =
+            audioManager.getStreamVolume(AudioManager.STREAM_NOTIFICATION);
+        int notificationMax =
+            audioManager.getStreamMaxVolume(AudioManager.STREAM_NOTIFICATION);
+
+        int mediaVolume =
+            audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        int mediaMax =
+            audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+
+        float notificationLevel = notificationMax > 0
+            ? (float) notificationVolume / notificationMax : 0f;
+
+        float mediaLevel = mediaMax > 0
+            ? (float) mediaVolume / mediaMax : 0f;
+
+        int selectedStream = mediaLevel > notificationLevel
+            ? AudioManager.STREAM_MUSIC
+            : AudioManager.STREAM_NOTIFICATION;
+
+        Handler handler = new Handler(Looper.getMainLooper());
+
+        AtomicBoolean finished = new AtomicBoolean(false);
+        AtomicBoolean fallbackStarted = new AtomicBoolean(false);
+
+        final TextToSpeech[] speech = new TextToSpeech[1];
+
+        final PowerManager.WakeLock[] wakeLock = new PowerManager.WakeLock[1];
+
+        try {
+            PowerManager powerManager =
+                (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+
+            wakeLock[0] = powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "GRINDxGAMING:SessionSpeech"
+            );
+
+            wakeLock[0].acquire(4 * 60 * 1000L);
+        } catch (Exception ignored) {
+        }
+
+        Runnable finish = () -> {
+            if (!finished.compareAndSet(false, true)) return;
+
+            try {
+                if (speech[0] != null) {
+                    speech[0].stop();
+                    speech[0].shutdown();
+                    speech[0] = null;
+                }
+            } catch (Exception ignored) {
+            }
+
+            pendingResult.finish();
+        };
+
+        Runnable fallback = () -> {
+            if (finished.get() ||
+                !fallbackStarted.compareAndSet(false, true)) return;
+
+            handler.removeCallbacks(finish);
+
+            try {
+                if (speech[0] != null) {
+                    speech[0].shutdown();
+                    speech[0] = null;
+                }
+
+            try {
+                if (wakeLock[0] != null && wakeLock[0].isHeld()) {
+                    wakeLock[0].release();
+                }
+            } catch (Exception ignored) {
+            }
+
+                playAlertSound(context, prefs, pendingResult);
+
+            } catch (Exception error) {
+                finish.run();
+            }
+        };
+
+        handler.postDelayed(finish, 4 * 60 * 1000L);
+
+        try {
+            speech[0] = new TextToSpeech(
+                context,
+                status -> {
+                    if (finished.get() || fallbackStarted.get()) return;
+
+                    if (status != TextToSpeech.SUCCESS) {
+                        fallback.run();
+                        return;
+                    }
+
+                    try {
+                        speech[0].setLanguage(Locale.getDefault());
+
+                        speech[0].setAudioAttributes(
+                            new AudioAttributes.Builder()
+                                .setLegacyStreamType(selectedStream)
+                                .build()
+                        );
+
+                        speech[0].setSpeechRate(1.0f);
+
+                        speech[0].setOnUtteranceProgressListener(
+                            new UtteranceProgressListener() {
+                                @Override
+                                public void onStart(String utteranceId) {
+                                }
+
+                                @Override
+                                public void onDone(String utteranceId) {
+                                    if (!fallbackStarted.get()) {
+                                        handler.removeCallbacks(finish);
+                                        finish.run();
+                                    }
+                                }
+
+                                @Override
+                                public void onError(String utteranceId) {
+                                    fallback.run();
+                                }
+                            }
+                        );
+
+                        int result = speech[0].speak(
+                            message,
+                            TextToSpeech.QUEUE_FLUSH,
+                            null,
+                            "grindx-session-expiry"
+                        );
+
+                        if (result == TextToSpeech.ERROR) {
+                            fallback.run();
+                        }
+
+                    } catch (Exception error) {
+                        fallback.run();
+                    }
+                }
+            );
+
+        } catch (Exception error) {
+            fallback.run();
         }
     }
 }

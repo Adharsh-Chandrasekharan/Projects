@@ -12,6 +12,9 @@ interface SessionAlertPlugin {
     expiry: number;
     title: string;
     body: string;
+    consoleId: number;
+    consoleName: string;
+    durationMinutes: number;
   }): Promise<void>;
 
   cancel(options: { id: number }): Promise<void>;
@@ -77,6 +80,9 @@ export async function scheduleSessionNotification(
     expiry,
     title: 'GRINDxGAMING - Session Time Up!',
     body: `${item.PlayStationName}: booked gaming time has ended.`,
+    consoleId: item.PlayStationID,
+    consoleName: item.PlayStationName,
+    durationMinutes: Number(item.ActiveDurationMinutes || 0),
   });
 }
 

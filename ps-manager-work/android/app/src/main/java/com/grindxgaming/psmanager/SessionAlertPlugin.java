@@ -24,6 +24,9 @@ import java.util.Set;
 import android.app.Notification;
 import android.app.NotificationManager;
 
+import android.net.Uri;
+
+
 @CapacitorPlugin(name = "SessionAlert")
 public class SessionAlertPlugin extends Plugin {
 
@@ -88,7 +91,11 @@ public class SessionAlertPlugin extends Plugin {
         }
     }
 
-    private void showOngoingNotification(int id, long expiry, String body) {
+    private void showOngoingNotification(
+        int id,
+        long expiry,
+        String body,
+        int consoleId) {
     try {
         Context context = getContext();
         Notification.Builder builder;
@@ -115,6 +122,7 @@ public class SessionAlertPlugin extends Plugin {
             .setUsesChronometer(true)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setContentIntent(createConsolePendingIntent(id, consoleId))
             .setAutoCancel(false);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -150,6 +158,14 @@ public class SessionAlertPlugin extends Plugin {
         int id = idValue;
         long expiry = expiryValue;
 
+        Integer consoleIdValue = call.getInt("consoleId");
+        Integer durationValue = call.getInt("durationMinutes");
+
+        int consoleId = consoleIdValue == null ? -1 : consoleIdValue;
+        int durationMinutes = durationValue == null ? 0 : durationValue;
+
+        String consoleName = call.getString("consoleName", "Console");
+
         String expiryKey = "expiry_" + id;
         String deliveredKey = "delivered_" + id;
 
@@ -166,6 +182,9 @@ public class SessionAlertPlugin extends Plugin {
         intent.putExtra("expiry", expiry);
         intent.putExtra("title", call.getString("title", "GRINDxGAMING — Session Time Up!"));
         intent.putExtra("body", call.getString("body", "Booked gaming time has ended."));
+        intent.putExtra("consoleId", consoleId);
+        intent.putExtra("consoleName", consoleName);
+        intent.putExtra("durationMinutes", durationMinutes);
 
         PendingIntent pendingIntent = PendingIntent.getBroadcast(
             getContext(),
@@ -203,7 +222,12 @@ public class SessionAlertPlugin extends Plugin {
         // Show a live countdown while the session is active.
         // The expiry receiver will replace this notification with the time-up alert.
         if (expiry > System.currentTimeMillis()) {
-            showOngoingNotification(id, expiry, call.getString("body", ""));
+            showOngoingNotification(
+                id,
+                expiry,
+                call.getString("body", ""),
+                consoleId
+            );
         }
 
         call.resolve();
@@ -292,4 +316,24 @@ public void cancelStale(PluginCall call) {
         call.reject("Could not remove stale session alerts.", error);
     }
 }
+
+    private PendingIntent createConsolePendingIntent(int notificationId, int consoleId) {
+        Intent launchIntent = new Intent(getContext(), MainActivity.class);
+
+        launchIntent.setAction("com.grindxgaming.psmanager.OPEN_CONSOLE");
+        launchIntent.setData(Uri.parse("grindxgaming://console/" + consoleId));
+        launchIntent.putExtra("openConsoleId", consoleId);
+        launchIntent.setFlags(
+            Intent.FLAG_ACTIVITY_CLEAR_TOP |
+            Intent.FLAG_ACTIVITY_SINGLE_TOP |
+            Intent.FLAG_ACTIVITY_NEW_TASK
+        );
+
+        return PendingIntent.getActivity(
+            getContext(),
+            notificationId,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
 }
