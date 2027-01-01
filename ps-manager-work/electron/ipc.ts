@@ -409,6 +409,20 @@ export class Ipc {
         };
       }
 
+      if (channel === IPC.GetPaymentStats) {
+        const params = new URLSearchParams({
+          from: String(input.from || ''),
+          to: String(input.to || ''),
+        });
+
+        return {
+          code: 1,
+          msg: await this.apiRequest(
+            `/api/payment-stats?${params.toString()}`
+          ),
+        };
+      }
+
       if (channel === IPC.GetBillingHistory) {
         return {
           code: 1,
@@ -496,6 +510,7 @@ export class Ipc {
       IPC.GetBillingHistory,
       IPC.EditBilling,
       IPC.DeleteBilling,
+      IPC.GetPaymentStats,
       IPC.Reset,
     ];
 

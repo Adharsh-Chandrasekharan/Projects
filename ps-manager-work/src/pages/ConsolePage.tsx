@@ -16,6 +16,7 @@ import RemainingTimer from '../components/RemainingTimer';
 import RateEditor from '../components/RateEditor';
 import RefreshButton from '../components/RefreshButton';
 import Spinner from '../components/Spinner';
+import Modal from '../components/Modal/Modal';
 
 const labelClass = 'mb-1.5 block text-sm text-neutral-400';
 const fieldClass =
@@ -67,6 +68,10 @@ const ConsolePage: React.FC = () => {
   const [draftRates, setDraftRates] = useState<ConsoleRate[]>([]);
   const [draftPlayers, setDraftPlayers] = useState(1);
   const [draftDuration, setDraftDuration] = useState(60);
+  const [endModalOpen, setEndModalOpen] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'UPI' | 'Both'>('Cash');
+  const [cashAmountInput, setCashAmountInput] = useState('');
+  const [upiAmountInput, setUpiAmountInput] = useState('');
   const initialFetchAttempted = useRef(false);
   const addonsFetchAttempted = useRef(false);
   const [fetchFailed, setFetchFailed] = useState(false);
@@ -198,18 +203,65 @@ const ConsolePage: React.FC = () => {
     toast.success(`${addonName} removed from the session.`);
   };
 
+  const roundMoney = (value: number) =>
+    Math.round((value + Number.EPSILON) * 100) / 100;
+
+  const parseAmountInput = (value: string): number | null => {
+    if (value.trim() === '') return null;
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed < 0) return null;
+    return roundMoney(parsed);
+  };
+
+  const openEndModal = () => {
+    if (!consoleData || !active) return;
+    setPaymentMethod('Cash');
+    setCashAmountInput(activeGrandTotal.toFixed(2));
+    setUpiAmountInput('0.00');
+    setEndModalOpen(true);
+  };
+
+  const selectPaymentMethod = (method: 'Cash' | 'UPI' | 'Both') => {
+    setPaymentMethod(method);
+    if (method === 'Cash') {
+      setCashAmountInput(activeGrandTotal.toFixed(2));
+      setUpiAmountInput('0.00');
+    } else if (method === 'UPI') {
+      setCashAmountInput('0.00');
+      setUpiAmountInput(activeGrandTotal.toFixed(2));
+    } else {
+      setCashAmountInput('');
+      setUpiAmountInput('');
+    }
+  };
+
+  const cashAmountValue = parseAmountInput(cashAmountInput) ?? 0;
+  const upiAmountValue = parseAmountInput(upiAmountInput) ?? 0;
+  const totalReceivedValue = roundMoney(cashAmountValue + upiAmountValue);
+  const payableAmount = roundMoney(activeGrandTotal);
+  const paymentMatchesTotal = totalReceivedValue === payableAmount;
+  const hasValidPaymentAmounts =
+    parseAmountInput(cashAmountInput) !== null && parseAmountInput(upiAmountInput) !== null;
+  const canConfirmEnd =
+    hasValidPaymentAmounts &&
+    paymentMatchesTotal &&
+    ((paymentMethod === 'Cash' && cashAmountValue > 0 && upiAmountValue === 0) ||
+      (paymentMethod === 'UPI' && upiAmountValue > 0 && cashAmountValue === 0) ||
+      (paymentMethod === 'Both' && cashAmountValue > 0 && upiAmountValue > 0));
+
   const handleEnd = async () => {
-    if (!consoleData) return;
-    if (
-      !window.confirm(
-        `End the session on ${consoleData.PlayStationName}? Final amount: ${currency(activeGrandTotal)}.`,
-      )
-    ) {
+    if (!consoleData || !active) return;
+    if (!canConfirmEnd) {
+      toast.error('Enter a valid payment split that matches the total payable amount.');
       return;
     }
 
     const result = await runAction('end', () =>
-      endSession(consoleData.PlayStationID),
+      endSession(consoleData.PlayStationID, {
+        PaymentMethod: paymentMethod,
+        CashAmount: cashAmountValue,
+        UpiAmount: upiAmountValue,
+      }),
     );
 
     if (!result) return;
@@ -221,6 +273,7 @@ const ConsolePage: React.FC = () => {
       (result.data as { GrandTotalAmount?: number } | undefined)?.GrandTotalAmount ??
         activeGrandTotal,
     );
+    setEndModalOpen(false);
     toast.success(`Session ended. Billing recorded: ${currency(savedTotal)}.`);
   };
 
@@ -520,17 +573,10 @@ const ConsolePage: React.FC = () => {
               <button
                 type="button"
                 disabled={anyPending}
-                onClick={handleEnd}
+                onClick={openEndModal}
                 className="mt-5 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-rose-600 py-3 font-semibold text-white transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {pendingAction === 'end' ? (
-                  <>
-                    <Spinner />
-                    Ending session…
-                  </>
-                ) : (
-                  'END SESSION'
-                )}
+                END SESSION
               </button>
             </section>
 
@@ -1077,6 +1123,174 @@ const ConsolePage: React.FC = () => {
           </div>
         )}
       </div>
+
+      <Modal
+        title="Complete session"
+        description="Review the session summary, record payment, and confirm to save the billing record."
+        isOpen={endModalOpen && !!consoleData && active}
+        onChange={(open) => {
+          if (!open && pendingAction !== 'end') setEndModalOpen(false);
+        }}
+      >
+        {consoleData && active && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-neutral-800 bg-neutral-950/60 p-4">
+              <p className="text-xs font-semibold uppercase tracking-[.18em] text-neutral-500">Session summary</p>
+              <div className="mt-3 grid grid-cols-2 gap-2 text-sm">
+                <div><p className="text-xs text-neutral-500">Console</p><p className="font-semibold text-white">{consoleData.PlayStationName}</p></div>
+                <div><p className="text-xs text-neutral-500">Type</p><p className="font-semibold text-white">{consoleData.PlayStationType}</p></div>
+                <div><p className="text-xs text-neutral-500">Session #</p><p className="font-semibold text-white">#{consoleData.ActiveSessionID ?? '—'}</p></div>
+                <div><p className="text-xs text-neutral-500">Players</p><p className="font-semibold text-white">{activePlayers}</p></div>
+                <div><p className="text-xs text-neutral-500">Duration</p><p className="font-semibold text-white">{formatDurationLabel(activeDuration)}</p></div>
+                <div><p className="text-xs text-neutral-500">Start</p><p className="font-semibold text-white">{startTimeLabel}</p></div>
+              </div>
+
+              <div className="mt-4 space-y-2 border-t border-neutral-800 pt-3 text-sm">
+                <div className="flex items-center justify-between gap-3"><span className="text-neutral-400">PlayStation subtotal</span><span className="text-white">{currency(Number(consoleData.ActiveGrossAmount || 0))}</span></div>
+                <div className="flex items-center justify-between gap-3"><span className="text-neutral-400">Discount ({Number(consoleData.ActiveDiscountPercent || 0)}%)</span><span className="text-emerald-300">−{currency(Number(consoleData.ActiveDiscountAmount || 0))}</span></div>
+                <div className="flex items-center justify-between gap-3"><span className="text-neutral-400">PlayStation charges</span><span className="font-semibold text-white">{currency(activeBaseTotal)}</span></div>
+              </div>
+
+              <div className="mt-3 border-t border-neutral-800 pt-3">
+                <p className="text-xs font-semibold uppercase tracking-wider text-neutral-500">Add-ons</p>
+                {activeAddons.length === 0 ? (
+                  <p className="mt-2 text-sm text-neutral-500">No add-ons added.</p>
+                ) : (
+                  <div className="mt-2 space-y-1.5">
+                    {activeAddons.map((addon) => {
+                      const qty = Number(addon.Quantity || 1);
+                      const lineTotal = roundMoney(Number(addon.Amount || 0) * qty);
+                      return (
+                        <div key={addon.SessionAddonID} className="flex items-center justify-between gap-3 text-sm">
+                          <span className="min-w-0 truncate text-neutral-300">
+                            {addon.AddonName}{qty > 1 ? ` × ${qty}` : ''}
+                          </span>
+                          <span className="shrink-0 text-white">{currency(lineTotal)}</span>
+                        </div>
+                      );
+                    })}
+                    <div className="flex items-center justify-between gap-3 border-t border-neutral-800 pt-2 text-sm">
+                      <span className="text-neutral-400">Add-ons total</span>
+                      <span className="font-semibold text-white">{currency(activeAddonsAmount)}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-3 flex items-center justify-between gap-3 border-t border-neutral-800 pt-3">
+                <span className="text-base font-semibold text-white">Total payable</span>
+                <span className="text-xl font-bold text-emerald-400">{currency(payableAmount)}</span>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-neutral-800 bg-neutral-950/60 p-4">
+              <p className="text-sm font-semibold text-white">Payment method</p>
+              <div className="mt-3 grid grid-cols-3 gap-2">
+                {(['Cash', 'UPI', 'Both'] as const).map((method) => (
+                  <button
+                    key={method}
+                    type="button"
+                    disabled={pendingAction === 'end'}
+                    onClick={() => selectPaymentMethod(method)}
+                    className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold transition ${
+                      paymentMethod === method
+                        ? 'border-sky-500 bg-sky-500/15 text-sky-200'
+                        : 'border-neutral-700 bg-neutral-900 text-neutral-300 hover:bg-neutral-800'
+                    } disabled:opacity-50`}
+                  >
+                    {method === 'Both' ? 'Both' : method}
+                  </button>
+                ))}
+              </div>
+
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(paymentMethod === 'Cash' || paymentMethod === 'Both') && (
+                  <label className="block text-xs text-neutral-400">
+                    Cash amount
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      inputMode="decimal"
+                      value={cashAmountInput}
+                      disabled={pendingAction === 'end'}
+                      onChange={(e) => setCashAmountInput(e.target.value)}
+                      className={`mt-1 ${fieldClass}`}
+                    />
+                  </label>
+                )}
+                {(paymentMethod === 'UPI' || paymentMethod === 'Both') && (
+                  <label className="block text-xs text-neutral-400">
+                    UPI amount
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      inputMode="decimal"
+                      value={upiAmountInput}
+                      disabled={pendingAction === 'end'}
+                      onChange={(e) => setUpiAmountInput(e.target.value)}
+                      className={`mt-1 ${fieldClass}`}
+                    />
+                  </label>
+                )}
+              </div>
+
+              {paymentMethod === 'Both' && (
+                <p className="mt-2 text-xs text-neutral-500">
+                  Enter the amount received in each method. Combined total must equal the payable amount.
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-neutral-800 bg-black/30 p-4">
+              <p className="text-sm font-semibold text-white">Payment summary</p>
+              <div className="mt-3 space-y-2 text-sm">
+                <div className="flex items-center justify-between gap-3"><span className="text-neutral-400">Total payable</span><span className="font-semibold text-white">{currency(payableAmount)}</span></div>
+                <div className="flex items-center justify-between gap-3"><span className="text-neutral-400">Cash amount</span><span className="text-white">{currency(cashAmountValue)}</span></div>
+                <div className="flex items-center justify-between gap-3"><span className="text-neutral-400">UPI amount</span><span className="text-white">{currency(upiAmountValue)}</span></div>
+                <div className="flex items-center justify-between gap-3 border-t border-neutral-800 pt-2">
+                  <span className="text-neutral-400">Total received</span>
+                  <span className={`font-semibold ${paymentMatchesTotal ? 'text-emerald-400' : 'text-amber-300'}`}>
+                    {currency(totalReceivedValue)}
+                  </span>
+                </div>
+              </div>
+              {!paymentMatchesTotal && hasValidPaymentAmounts && (
+                <p className="mt-3 rounded-lg bg-amber-950/40 px-3 py-2 text-xs text-amber-300">
+                  Total received must equal the payable amount ({currency(payableAmount)}).
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={pendingAction === 'end'}
+                onClick={() => setEndModalOpen(false)}
+                className="min-h-12 rounded-xl border border-neutral-700 px-4 py-2.5 text-sm font-semibold text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={pendingAction === 'end' || !canConfirmEnd}
+                onClick={() => void handleEnd()}
+                className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {pendingAction === 'end' ? (
+                  <>
+                    <Spinner />
+                    Completing…
+                  </>
+                ) : (
+                  'Confirm & Complete Session'
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </main>
   );
 };

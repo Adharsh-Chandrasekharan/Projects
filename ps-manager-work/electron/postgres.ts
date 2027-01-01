@@ -17,6 +17,14 @@ export interface AddonInput {
   Amount: number;
 }
 
+export type PaymentMethod = 'Cash' | 'UPI' | 'Both';
+
+export interface PaymentInput {
+  PaymentMethod: PaymentMethod;
+  CashAmount: number;
+  UpiAmount: number;
+}
+
 export interface Quote {
   GrossAmount: number;
   DiscountPercent: number;
@@ -235,8 +243,10 @@ export class PostgresDatabase {
     });
   }
 
-  async endSession(playStationId: number): Promise<any> {
-    return this.rpc('end_session', { PlayStationID: playStationId });
+  async endSession(playStationId: number, payment: PaymentInput): Promise<any> {
+    if (!Number.isInteger(playStationId) || playStationId <= 0) throw new Error('Choose a valid console.');
+    const normalizedPayment = this.validatePaymentInput(payment);
+    return this.rpc('end_session', { PlayStationID: playStationId, ...normalizedPayment });
   }
 
   async getLedger(fromDate: string, toDate: string): Promise<any[]> {
@@ -245,6 +255,14 @@ export class PostgresDatabase {
 
   async getBillingHistory(sessionId: number): Promise<any[]> {
     return (await this.rpc<any[]>('get_billing_history', { SessionID: sessionId })) || [];
+  }
+
+  async getPaymentStats(fromDate: string, toDate: string): Promise<any> {
+    return (await this.rpc<any>('get_payment_stats', { fromDate, toDate })) || {
+      CashCollected: 0,
+      UpiCollected: 0,
+      TotalCollected: 0,
+    };
   }
 
   async editBilling(billingId: number, input: any): Promise<{ BillingID: number }> {
@@ -266,6 +284,13 @@ export class PostgresDatabase {
     const perPersonAmount = roundMoney(totalAmount / players);
     const editReason = typeof input.EditReason === 'string' ? input.EditReason : '';
 
+    const hasPayment =
+      input?.PaymentMethod !== undefined &&
+      input?.PaymentMethod !== null &&
+      String(input.PaymentMethod).trim() !== '';
+
+    const payment = hasPayment ? this.validatePaymentInput(input) : null;
+
     return this.rpc('edit_billing', {
       BillingID: billingId,
       PlayersNumber: players,
@@ -276,6 +301,13 @@ export class PostgresDatabase {
       TotalAmount: totalAmount,
       PerPersonAmount: perPersonAmount,
       EditReason: editReason,
+      ...(payment
+        ? {
+            PaymentMethod: payment.PaymentMethod,
+            CashAmount: payment.CashAmount,
+            UpiAmount: payment.UpiAmount,
+          }
+        : {}),
     });
   }
 
@@ -307,6 +339,37 @@ export class PostgresDatabase {
       throw new Error('Add-on amount must be zero or more.');
     }
     return { AddonName: addonName, Amount: roundMoney(amount) };
+  }
+
+  private validatePaymentInput(input: any): PaymentInput & { TotalReceived: number } {
+    const method = String(input?.PaymentMethod ?? '').trim() as PaymentMethod;
+    if (!['Cash', 'UPI', 'Both'].includes(method)) {
+      throw new Error('Choose a valid payment method.');
+    }
+
+    const cashAmount = roundMoney(Number(input?.CashAmount));
+    const upiAmount = roundMoney(Number(input?.UpiAmount));
+
+    if (!Number.isFinite(cashAmount) || !Number.isFinite(upiAmount) || cashAmount < 0 || upiAmount < 0) {
+      throw new Error('Payment amounts cannot be negative.');
+    }
+
+    if (method === 'Cash' && (cashAmount <= 0 || upiAmount !== 0)) {
+      throw new Error('Cash payments must include a cash amount and no UPI amount.');
+    }
+    if (method === 'UPI' && (upiAmount <= 0 || cashAmount !== 0)) {
+      throw new Error('UPI payments must include a UPI amount and no cash amount.');
+    }
+    if (method === 'Both' && (cashAmount <= 0 || upiAmount <= 0)) {
+      throw new Error('Enter both cash and UPI amounts for a split payment.');
+    }
+
+    return {
+      PaymentMethod: method,
+      CashAmount: cashAmount,
+      UpiAmount: upiAmount,
+      TotalReceived: roundMoney(cashAmount + upiAmount),
+    };
   }
 
   private validateRates(rates: ConsoleRate[]): void {

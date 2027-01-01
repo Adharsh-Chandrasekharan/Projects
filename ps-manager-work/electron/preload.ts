@@ -35,6 +35,7 @@ const allowedInvokeChannels = new Set<string>(
     IPC.GetBillingHistory,
     IPC.EditBilling,
     IPC.DeleteBilling,
+    IPC.GetPaymentStats,
     IPC.Reset,
   ]
 );

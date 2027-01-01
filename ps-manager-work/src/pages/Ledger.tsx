@@ -14,11 +14,14 @@ type LedgerAddon = {
   Quantity: number;
 };
 
+type PaymentMethod = 'Cash' | 'UPI' | 'Both';
+
 type Entry = {
   BillingID: number;
   SessionID: number;
   PlayStationID: number;
   PlayStationName: string;
+  PlayStationType?: string;
   StartTime: string;
   EndTime: string;
   PlayersNumber: number;
@@ -32,6 +35,11 @@ type Entry = {
   AddonsAmount?: number;
   Addons?: LedgerAddon[];
   GrandTotalAmount?: number;
+  PaymentMethod?: PaymentMethod | null;
+  CashAmount?: number | null;
+  UpiAmount?: number | null;
+  TotalReceived?: number | null;
+  PaidAt?: string | null;
 };
 
 type BillingEdit = Pick<
@@ -61,6 +69,11 @@ type BillingHistoryEntry = {
   EditReason?: string | null;
   AddonsAmount?: number;
   Addons?: LedgerAddon[];
+  PaymentMethod?: PaymentMethod | null;
+  CashAmount?: number | null;
+  UpiAmount?: number | null;
+  TotalReceived?: number | null;
+  PaidAt?: string | null;
 };
 
 const money = (value: number) => `₹${Number(value || 0).toFixed(2)}`;
@@ -82,6 +95,28 @@ const shift = (date: Date, days: number) => {
 
 const fieldClass =
   'min-h-12 w-full rounded-lg border border-neutral-700 bg-black px-3 py-2.5 text-base text-white outline-none focus:border-violet-500 sm:text-sm';
+
+const paymentLabel = (method?: string | null) => {
+  if (method === 'Cash' || method === 'UPI' || method === 'Both') return method;
+  return 'Not Recorded';
+};
+
+const PaymentBadge: React.FC<{ method?: string | null; compact?: boolean }> = ({ method, compact = false }) => {
+  const label = paymentLabel(method);
+  const tone =
+    label === 'Cash'
+      ? 'border-emerald-800/60 bg-emerald-500/15 text-emerald-300'
+      : label === 'UPI'
+        ? 'border-sky-800/60 bg-sky-500/15 text-sky-300'
+        : label === 'Both'
+          ? 'border-violet-800/60 bg-violet-500/15 text-violet-300'
+          : 'border-neutral-700 bg-neutral-800 text-neutral-400';
+  return (
+    <span className={`inline-flex items-center rounded-full border font-semibold ${tone} ${compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-[11px]'}`}>
+      {label}
+    </span>
+  );
+};
 
 const deriveEdit = (form: BillingEdit): BillingEdit => {
   const gross = Math.max(0, Number.isFinite(form.GrossAmount) ? form.GrossAmount : 0);
@@ -126,6 +161,9 @@ export default function Ledger() {
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [editing, setEditing] = useState<Entry | null>(null);
   const [form, setForm] = useState<BillingEdit | null>(null);
+  const [editPaymentMethod, setEditPaymentMethod] = useState<PaymentMethod | ''>('');
+  const [editCashAmount, setEditCashAmount] = useState('');
+  const [editUpiAmount, setEditUpiAmount] = useState('');
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
@@ -134,6 +172,7 @@ export default function Ledger() {
   const [history, setHistory] = useState<BillingHistoryEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState('');
+  const [expandedBillingId, setExpandedBillingId] = useState<number | null>(null);
   const requestSeq = useRef(0);
 
   const load = useCallback(async () => {
@@ -212,10 +251,12 @@ export default function Ledger() {
               accumulator.net +
               (showPlaystation ? rowPlaystationNet : 0) +
               (showAddons ? rowAddons : 0),
+            cash: accumulator.cash + Number(row.CashAmount || 0),
+            upi: accumulator.upi + Number(row.UpiAmount || 0),
             count: accumulator.count + 1,
           };
         },
-        { gross: 0, discount: 0, addons: 0, net: 0, count: 0 },
+        { gross: 0, discount: 0, addons: 0, net: 0, cash: 0, upi: 0, count: 0 },
       ),
     [rows, showPlaystation, showAddons],
   );
@@ -229,6 +270,8 @@ export default function Ledger() {
         ]
       : []),
     ...(showAddons ? [{ label: 'Add-ons', value: money(totals.addons) }] : []),
+    { label: 'Cash collected', value: money(totals.cash) },
+    { label: 'UPI collected', value: money(totals.upi) },
     {
       label:
         showPlaystation && showAddons
@@ -256,12 +299,36 @@ export default function Ledger() {
         EditReason: '',
       }),
     );
+    const method = row.PaymentMethod;
+    if (method === 'Cash' || method === 'UPI' || method === 'Both') {
+      setEditPaymentMethod(method);
+      setEditCashAmount(String(Number(row.CashAmount ?? (method === 'UPI' ? 0 : row.GrandTotalAmount ?? row.TotalAmount ?? 0))));
+      setEditUpiAmount(String(Number(row.UpiAmount ?? (method === 'Cash' ? 0 : 0))));
+      // normalize defaults
+      if (method === 'Cash') {
+        setEditCashAmount(String(Number(row.CashAmount ?? row.GrandTotalAmount ?? row.TotalAmount ?? 0)));
+        setEditUpiAmount('0');
+      } else if (method === 'UPI') {
+        setEditCashAmount('0');
+        setEditUpiAmount(String(Number(row.UpiAmount ?? row.GrandTotalAmount ?? row.TotalAmount ?? 0)));
+      } else {
+        setEditCashAmount(String(Number(row.CashAmount ?? 0)));
+        setEditUpiAmount(String(Number(row.UpiAmount ?? 0)));
+      }
+    } else {
+      setEditPaymentMethod('');
+      setEditCashAmount('');
+      setEditUpiAmount('');
+    }
   };
 
   const closeEdit = () => {
     if (savingRef.current) return;
     setEditing(null);
     setForm(null);
+    setEditPaymentMethod('');
+    setEditCashAmount('');
+    setEditUpiAmount('');
   };
 
   const setNumber = (key: keyof BillingEdit, value: string) => {
@@ -292,14 +359,52 @@ export default function Ledger() {
       return;
     }
 
+    const derived = deriveEdit(form);
+    const addonsAmount = Number(editing.AddonsAmount || 0);
+    const payable = roundMoney(derived.TotalAmount + addonsAmount);
+
+    let paymentPayload: Record<string, unknown> = {};
+    if (editPaymentMethod) {
+      const cash = Number(editCashAmount);
+      const upi = Number(editUpiAmount);
+      if (!Number.isFinite(cash) || !Number.isFinite(upi) || cash < 0 || upi < 0) {
+        toast.error('Payment amounts cannot be negative.');
+        return;
+      }
+      const cashRounded = roundMoney(cash);
+      const upiRounded = roundMoney(upi);
+      const received = roundMoney(cashRounded + upiRounded);
+      if (editPaymentMethod === 'Cash' && (cashRounded <= 0 || upiRounded !== 0)) {
+        toast.error('Cash payments must include a cash amount and no UPI amount.');
+        return;
+      }
+      if (editPaymentMethod === 'UPI' && (upiRounded <= 0 || cashRounded !== 0)) {
+        toast.error('UPI payments must include a UPI amount and no cash amount.');
+        return;
+      }
+      if (editPaymentMethod === 'Both' && (cashRounded <= 0 || upiRounded <= 0)) {
+        toast.error('Enter both cash and UPI amounts for a split payment.');
+        return;
+      }
+      if (received !== payable) {
+        toast.error(`Payment total must match the payable amount (${money(payable)}).`);
+        return;
+      }
+      paymentPayload = {
+        PaymentMethod: editPaymentMethod,
+        CashAmount: cashRounded,
+        UpiAmount: upiRounded,
+      };
+    }
+
     savingRef.current = true;
     setSaving(true);
 
     try {
-      const derived = deriveEdit(form);
       const result = await window.ipcRenderer.invoke(IPC.EditBilling, {
         BillingID: editing.BillingID,
         ...derived,
+        ...paymentPayload,
       });
 
       if (result.code !== 1) {
@@ -310,6 +415,9 @@ export default function Ledger() {
       toast.success('New billing version saved.');
       setEditing(null);
       setForm(null);
+      setEditPaymentMethod('');
+      setEditCashAmount('');
+      setEditUpiAmount('');
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not update billing entry.');
@@ -588,7 +696,7 @@ export default function Ledger() {
           </div>
         ) : (
           <>
-            {/* Mobile and tablet cards keep every column readable without horizontal scrolling. */}
+            {/* Mobile and tablet cards: compact by default, tap to expand one at a time. */}
             <div className="h-full space-y-2.5 overflow-y-auto overscroll-contain p-2 sm:space-y-3 sm:p-3 md:hidden">
               {rows.map((row, index) => {
                 const rowAddons = row.Addons || [];
@@ -597,129 +705,123 @@ export default function Ledger() {
                 const rowSelectedTotal =
                   (showPlaystation ? rowPlaystationNet : 0) +
                   (showAddons ? rowAddonsAmount : 0);
-                const rowTotalLabel =
-                  showPlaystation && showAddons
-                    ? 'Combined total'
-                    : showAddons
-                      ? 'Add-ons total'
-                      : 'Net amount';
+                const expanded = expandedBillingId === row.BillingID;
 
                 return (
                   <article
                     key={row.BillingID}
-                    className={`rounded-xl border border-neutral-800 p-2.5 sm:p-3 ${
+                    className={`rounded-xl border border-neutral-800 ${
                       index % 2 === 0 ? 'bg-neutral-900/70' : 'bg-neutral-900/25'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <h2 className="truncate text-base font-semibold text-white">
-                          {row.PlayStationName}
-                        </h2>
-                        <p className="mt-0.5 text-xs text-neutral-500">
-                          {new Date(row.EndTime).toLocaleString()}
-                        </p>
-                      </div>
-                      <div className="shrink-0 text-right">
-                        <p className="text-[10px] uppercase tracking-wide text-neutral-500">
-                          {rowTotalLabel}
-                        </p>
-                        <p className="text-lg font-bold text-emerald-400">
-                          {money(rowSelectedTotal)}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="mt-2 grid grid-cols-2 gap-x-2 gap-y-1.5 rounded-lg bg-black/40 p-2 text-xs sm:mt-3 sm:gap-2 sm:p-2.5">
-                      <MetaPair label="Session" value={`#${row.SessionID}`} />
-                      <MetaPair label="Players" value={String(row.PlayersNumber)} />
-                      <MetaPair label="Duration" value={`${row.DurationMinutes} min`} />
-                      {showPlaystation && (
-                        <>
-                          <MetaPair label="Gross" value={money(row.GrossAmount)} />
-                          <MetaPair
-                            label={`Discount (${row.DiscountPercent}%)`}
-                            value={money(row.DiscountAmount)}
-                          />
-                          <MetaPair
-                            label="PlayStation total"
-                            value={money(row.TotalAmount)}
-                          />
-                          <MetaPair
-                            label="Per person (PlayStation)"
-                            value={money(row.PerPersonAmount)}
-                          />
-                        </>
-                      )}
-                      {showAddons && (
-                        <MetaPair label="Add-ons" value={money(rowAddonsAmount)} />
-                      )}
-                    </div>
-
-                    {showAddons && (
-                      <div className="mt-1.5 rounded-lg bg-black/40 p-2 text-xs sm:mt-2 sm:p-2.5">
-                        <p className="font-semibold uppercase tracking-wide text-neutral-500">
-                          Add-on items
-                        </p>
-                        {rowAddons.length === 0 ? (
-                          <p className="mt-1 text-neutral-600">No add-ons on this bill.</p>
-                        ) : (
-                          <div className="mt-1.5 space-y-1">
-                            {rowAddons.map((addon) => {
-                              const quantity = Number(addon.Quantity || 1);
-                              return (
-                                <div
-                                  key={addon.BillingAddonID}
-                                  className="flex items-start justify-between gap-2"
-                                >
-                                  <span className="min-w-0 break-words text-neutral-300">
-                                    {addon.AddonName}
-                                    {quantity > 1 ? ` × ${quantity}` : ''}
-                                  </span>
-                                  <span className="shrink-0 font-medium text-neutral-100">
-                                    {money(Number(addon.Amount || 0) * quantity)}
-                                  </span>
-                                </div>
-                              );
-                            })}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedBillingId((current) =>
+                          current === row.BillingID ? null : row.BillingID,
+                        )
+                      }
+                      aria-expanded={expanded}
+                      className="w-full p-2.5 text-left sm:p-3"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <h2 className="truncate text-base font-semibold text-white">
+                              {row.PlayStationName}
+                            </h2>
+                            <PaymentBadge method={row.PaymentMethod} compact />
                           </div>
-                        )}
+                          <p className="mt-0.5 text-xs text-neutral-500">
+                            {new Date(row.EndTime).toLocaleString()}
+                          </p>
+                          <p className="mt-1 text-xs text-neutral-400">
+                            {row.PlayersNumber} {row.PlayersNumber === 1 ? 'player' : 'players'} · {row.DurationMinutes} min
+                          </p>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <p className="text-[10px] uppercase tracking-wide text-neutral-500">Combined total</p>
+                          <p className="text-lg font-bold text-emerald-400">{money(rowSelectedTotal)}</p>
+                          <p className="mt-1 text-[11px] text-neutral-500">{expanded ? 'Tap to collapse' : 'Tap for details'}</p>
+                        </div>
+                      </div>
+                    </button>
+
+                    {expanded && (
+                      <div className="border-t border-neutral-800 px-2.5 pb-2.5 pt-2 sm:px-3 sm:pb-3">
+                        <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 rounded-lg bg-black/40 p-2 text-xs">
+                          <MetaPair label="Session" value={`#${row.SessionID}`} />
+                          <MetaPair label="Console" value={`${row.PlayStationName}${row.PlayStationType ? ` (${row.PlayStationType})` : ''}`} />
+                          <MetaPair label="Players" value={String(row.PlayersNumber)} />
+                          <MetaPair label="Duration" value={`${row.DurationMinutes} min`} />
+                          <MetaPair label="Gross" value={money(row.GrossAmount)} />
+                          <MetaPair label={`Discount (${row.DiscountPercent}%)`} value={money(row.DiscountAmount)} />
+                          <MetaPair label="PlayStation total" value={money(row.TotalAmount)} />
+                          <MetaPair label="Add-ons" value={money(rowAddonsAmount)} />
+                          <MetaPair label="Cash amount" value={row.PaymentMethod ? money(Number(row.CashAmount || 0)) : 'Not recorded'} />
+                          <MetaPair label="UPI amount" value={row.PaymentMethod ? money(Number(row.UpiAmount || 0)) : 'Not recorded'} />
+                          <MetaPair label="Payment method" value={paymentLabel(row.PaymentMethod)} />
+                          <MetaPair label="Combined total" value={money(rowPlaystationNet + rowAddonsAmount)} />
+                        </div>
+
+                        <div className="mt-2 rounded-lg bg-black/40 p-2 text-xs">
+                          <p className="font-semibold uppercase tracking-wide text-neutral-500">Add-on items</p>
+                          {rowAddons.length === 0 ? (
+                            <p className="mt-1 text-neutral-600">No add-ons on this bill.</p>
+                          ) : (
+                            <div className="mt-1.5 space-y-1">
+                              {rowAddons.map((addon) => {
+                                const quantity = Number(addon.Quantity || 1);
+                                return (
+                                  <div key={addon.BillingAddonID} className="flex items-start justify-between gap-2">
+                                    <span className="min-w-0 break-words text-neutral-300">
+                                      {addon.AddonName}{quantity > 1 ? ` × ${quantity}` : ''}
+                                    </span>
+                                    <span className="shrink-0 font-medium text-neutral-100">
+                                      {money(Number(addon.Amount || 0) * quantity)}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="mt-2.5 grid grid-cols-3 gap-2">
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); startEdit(row); }}
+                            disabled={actionsBusy}
+                            className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-neutral-700 px-2 py-2 text-xs font-semibold text-neutral-200 hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <FiEdit2 size={14} />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); void showHistory(row); }}
+                            disabled={actionsBusy}
+                            className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-neutral-700 px-2 py-2 text-xs font-semibold text-neutral-200 hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <FiClock size={14} />
+                            History
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); void deleteEntry(row); }}
+                            disabled={actionsBusy}
+                            className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-red-900 px-2 py-2 text-xs font-semibold text-red-300 hover:bg-red-950 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {deletingId === row.BillingID ? (
+                              <Spinner className="h-3.5 w-3.5" />
+                            ) : (
+                              <FiTrash2 size={14} />
+                            )}
+                            Delete
+                          </button>
+                        </div>
                       </div>
                     )}
-
-                    <div className="mt-2.5 grid grid-cols-3 gap-2 sm:mt-3">
-                      <button
-                        type="button"
-                        onClick={() => startEdit(row)}
-                        disabled={actionsBusy}
-                        className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-neutral-700 px-2 py-2 text-xs font-semibold text-neutral-200 hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <FiEdit2 size={14} />
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void showHistory(row)}
-                        disabled={actionsBusy}
-                        className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-neutral-700 px-2 py-2 text-xs font-semibold text-neutral-200 hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <FiClock size={14} />
-                        History
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void deleteEntry(row)}
-                        disabled={actionsBusy}
-                        className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-red-900 px-2 py-2 text-xs font-semibold text-red-300 hover:bg-red-950 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {deletingId === row.BillingID ? (
-                          <Spinner className="h-3.5 w-3.5" />
-                        ) : (
-                          <FiTrash2 size={14} />
-                        )}
-                        Delete
-                      </button>
-                    </div>
                   </article>
                 );
               })}
@@ -758,6 +860,7 @@ export default function Ledger() {
                     {showPlaystation && showAddons && (
                       <th className="px-3 py-3">Combined total</th>
                     )}
+                    <th className="px-3 py-3">Payment</th>
                     <th className="px-3 py-3">Actions</th>
                   </tr>
                 </thead>
@@ -832,6 +935,14 @@ export default function Ledger() {
                             {money(rowCombined)}
                           </td>
                         )}
+                        <td className="px-3 py-3">
+                          <PaymentBadge method={row.PaymentMethod} />
+                          {row.PaymentMethod === 'Both' && (
+                            <div className="mt-1 text-[11px] text-neutral-400">
+                              Cash {money(Number(row.CashAmount || 0))} · UPI {money(Number(row.UpiAmount || 0))}
+                            </div>
+                          )}
+                        </td>
                         <td className="px-3 py-3">
                           <div className="flex gap-2">
                             <button
@@ -1005,6 +1116,56 @@ export default function Ledger() {
               </div>
             )}
 
+            <div className="rounded-xl border border-neutral-800 bg-neutral-950/60 p-3">
+              <p className="text-sm font-semibold text-white">Payment</p>
+              <p className="mt-1 text-xs text-neutral-500">Payment total must match the combined payable amount ({money(roundMoney(form.TotalAmount + editingAddonsAmount))}).</p>
+              <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {(['', 'Cash', 'UPI', 'Both'] as const).map((method) => (
+                  <button
+                    key={method || 'not-recorded'}
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      setEditPaymentMethod(method);
+                      const payable = roundMoney(form.TotalAmount + editingAddonsAmount);
+                      if (method === 'Cash') { setEditCashAmount(String(payable)); setEditUpiAmount('0'); }
+                      else if (method === 'UPI') { setEditCashAmount('0'); setEditUpiAmount(String(payable)); }
+                      else if (method === 'Both') { setEditCashAmount(''); setEditUpiAmount(''); }
+                      else { setEditCashAmount(''); setEditUpiAmount(''); }
+                    }}
+                    className={`min-h-11 rounded-lg border px-2 py-2 text-xs font-semibold transition ${
+                      editPaymentMethod === method
+                        ? 'border-violet-500 bg-violet-500/15 text-violet-200'
+                        : 'border-neutral-700 bg-neutral-900 text-neutral-300 hover:bg-neutral-800'
+                    } disabled:opacity-50`}
+                  >
+                    {method || 'Not Recorded'}
+                  </button>
+                ))}
+              </div>
+              {editPaymentMethod && (
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {(editPaymentMethod === 'Cash' || editPaymentMethod === 'Both') && (
+                    <label className="block text-xs text-neutral-400">
+                      Cash amount
+                      <input type="number" min="0" step="0.01" inputMode="decimal" value={editCashAmount} disabled={saving} onChange={(e) => setEditCashAmount(e.target.value)} className={`mt-1 ${fieldClass}`} />
+                    </label>
+                  )}
+                  {(editPaymentMethod === 'UPI' || editPaymentMethod === 'Both') && (
+                    <label className="block text-xs text-neutral-400">
+                      UPI amount
+                      <input type="number" min="0" step="0.01" inputMode="decimal" value={editUpiAmount} disabled={saving} onChange={(e) => setEditUpiAmount(e.target.value)} className={`mt-1 ${fieldClass}`} />
+                    </label>
+                  )}
+                </div>
+              )}
+              {editPaymentMethod && (
+                <p className="mt-2 text-xs text-neutral-500">
+                  Received: {money(roundMoney((Number(editCashAmount) || 0) + (Number(editUpiAmount) || 0)))} / Payable: {money(roundMoney(form.TotalAmount + editingAddonsAmount))}
+                </p>
+              )}
+            </div>
+
             <label className="block text-xs text-neutral-400">
               Reason for edit
               <input
@@ -1105,6 +1266,16 @@ export default function Ledger() {
                   · {entry.PlayersNumber}{' '}
                   {entry.PlayersNumber === 1 ? 'player' : 'players'} ·{' '}
                   {entry.DurationMinutes} min
+                </p>
+                <p className="mt-1 text-xs text-neutral-400">
+                  Payment: {paymentLabel(entry.PaymentMethod)}
+                  {entry.PaymentMethod === 'Both'
+                    ? ` (Cash ${money(Number(entry.CashAmount || 0))} · UPI ${money(Number(entry.UpiAmount || 0))})`
+                    : entry.PaymentMethod === 'Cash'
+                      ? ` (${money(Number(entry.CashAmount || 0))})`
+                      : entry.PaymentMethod === 'UPI'
+                        ? ` (${money(Number(entry.UpiAmount || 0))})`
+                        : ''}
                 </p>
                 {entry.Addons && entry.Addons.length > 0 && (
                   <p className="mt-1 break-words text-xs text-neutral-400">

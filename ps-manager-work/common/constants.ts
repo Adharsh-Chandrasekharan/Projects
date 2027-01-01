@@ -20,6 +20,7 @@ export const IPC = {
   GetBillingHistory: 'Get Billing History',
   EditBilling: 'Edit Billing',
   DeleteBilling: 'Delete Billing',
+  GetPaymentStats: 'Get Payment Stats',
   // Legacy local-password channels retained for source compatibility; no handlers are registered.
   getPass: 'get password from json',
   UpdataPassword: 'Update Admin Password',

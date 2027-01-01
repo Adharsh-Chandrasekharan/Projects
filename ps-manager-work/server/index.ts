@@ -527,6 +527,15 @@ app.get('/api/ledger', asyncRoute(async (req, res) => {
   res.json(await db.getLedger(from, to));
 }));
 
+app.get('/api/payment-stats', asyncRoute(async (req, res) => {
+  const from = String(req.query.from || '');
+  const to = String(req.query.to || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
+    return res.status(400).json({ message: 'Provide a valid date range.' });
+  }
+  res.json(await db.getPaymentStats(from, to));
+}));
+
 app.get('/api/ledger/:sessionId/history', asyncRoute(async (req, res) => {
   res.json(await db.getBillingHistory(Number(req.params.sessionId)));
 }));
@@ -586,7 +595,12 @@ app.post('/api/sessions/addons/remove', asyncRoute(async (req, res) => {
 // End session and create billing record
 app.post('/api/sessions/end', asyncRoute(async (req, res) => {
   const result = await db.endSession(
-    Number(req.body.PlayStationID)
+    Number(req.body?.PlayStationID),
+    {
+      PaymentMethod: req.body?.PaymentMethod,
+      CashAmount: Number(req.body?.CashAmount),
+      UpiAmount: Number(req.body?.UpiAmount),
+    } as any
   );
   res.json(result);
 }));

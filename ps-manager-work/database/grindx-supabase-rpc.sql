@@ -39,6 +39,11 @@ DECLARE
   v_rate record;
   v_result jsonb;
   v_row jsonb;
+  v_payment_method text;
+  v_cash_amount numeric(10,2);
+  v_upi_amount numeric(10,2);
+  v_total_received numeric(10,2);
+  v_payable numeric(10,2);
 BEGIN
   CASE p_action
     WHEN 'health' THEN
@@ -359,9 +364,46 @@ END IF;
 
     WHEN 'end_session' THEN
       v_id := (p_args->>'PlayStationID')::integer;
+      v_payment_method := trim(COALESCE(p_args->>'PaymentMethod', ''));
+      IF v_payment_method NOT IN ('Cash', 'UPI', 'Both') THEN
+        RAISE EXCEPTION 'Choose a valid payment method.';
+      END IF;
+      IF p_args->>'CashAmount' IS NULL OR btrim(p_args->>'CashAmount') = '' THEN
+        RAISE EXCEPTION 'Enter a valid cash amount.';
+      END IF;
+      IF p_args->>'UpiAmount' IS NULL OR btrim(p_args->>'UpiAmount') = '' THEN
+        RAISE EXCEPTION 'Enter a valid UPI amount.';
+      END IF;
+      v_cash_amount := round((p_args->>'CashAmount')::numeric, 2);
+      v_upi_amount := round((p_args->>'UpiAmount')::numeric, 2);
+      IF v_cash_amount < 0 OR v_upi_amount < 0 THEN
+        RAISE EXCEPTION 'Payment amounts cannot be negative.';
+      END IF;
+      v_total_received := round(v_cash_amount + v_upi_amount, 2);
+      IF v_payment_method = 'Cash' AND (v_upi_amount <> 0 OR v_cash_amount <= 0) THEN
+        RAISE EXCEPTION 'Cash payments must include a cash amount and no UPI amount.';
+      END IF;
+      IF v_payment_method = 'UPI' AND (v_cash_amount <> 0 OR v_upi_amount <= 0) THEN
+        RAISE EXCEPTION 'UPI payments must include a UPI amount and no cash amount.';
+      END IF;
+      IF v_payment_method = 'Both' AND (v_cash_amount <= 0 OR v_upi_amount <= 0) THEN
+        RAISE EXCEPTION 'Enter both cash and UPI amounts for a split payment.';
+      END IF;
+
       SELECT * INTO v_session FROM public.sessions
         WHERE playstationid = v_id AND endtime IS NULL ORDER BY sessionid DESC LIMIT 1 FOR UPDATE;
       IF NOT FOUND THEN RAISE EXCEPTION 'No active session was found for this console.'; END IF;
+
+      v_addons_amount := COALESCE((
+        SELECT SUM(amount * quantity)
+        FROM public.addons_session
+        WHERE sessionid = v_session.sessionid
+      ), 0);
+      v_payable := round(v_session.totalamount + v_addons_amount, 2);
+      IF v_total_received <> v_payable THEN
+        RAISE EXCEPTION 'Payment total (%) must match the payable amount (%).', v_total_received, v_payable;
+      END IF;
+
       v_end := timezone('Asia/Kolkata', CURRENT_TIMESTAMP)::timestamp(0);
       UPDATE public.sessions SET endtime = v_end WHERE sessionid = v_session.sessionid;
       UPDATE public.playstations SET isavailable = TRUE WHERE playstationid = v_id;
@@ -374,11 +416,9 @@ END IF;
       SELECT v_billing_id, addonid, addonname, amount, quantity
       FROM public.addons_session
       WHERE sessionid = v_session.sessionid;
-      v_addons_amount := COALESCE((
-        SELECT SUM(amount * quantity)
-        FROM public.addons_session
-        WHERE sessionid = v_session.sessionid
-      ), 0);
+      INSERT INTO public.payment_details(billingid, sessionid, paymentmethod, cashamount, upiamount, totalreceived, paidat)
+      VALUES (v_billing_id, v_session.sessionid, v_payment_method, v_cash_amount, v_upi_amount, v_total_received, v_end);
+
       RETURN jsonb_build_object('SessionID', v_session.sessionid, 'PlayStationID', v_id,
         'PlayersNumber', v_session.playersnumber, 'DurationMinutes', v_session.durationminutes,
         'StartTime', to_char(v_session.starttime, 'YYYY-MM-DD"T"HH24:MI:SS'),
@@ -387,23 +427,36 @@ END IF;
         'DiscountAmount', v_session.discountamount, 'TotalAmount', v_session.totalamount,
         'PerPersonAmount', v_session.perpersonamount,
         'AddonsAmount', v_addons_amount,
-        'GrandTotalAmount', round(v_session.totalamount + v_addons_amount, 2),
-        'BillingID', v_billing_id);
+        'GrandTotalAmount', v_payable,
+        'BillingID', v_billing_id,
+        'PaymentMethod', v_payment_method,
+        'CashAmount', v_cash_amount,
+        'UpiAmount', v_upi_amount,
+        'TotalReceived', v_total_received,
+        'PaidAt', to_char(v_end, 'YYYY-MM-DD"T"HH24:MI:SS'));
 
     WHEN 'get_ledger' THEN
       SELECT COALESCE(jsonb_agg(to_jsonb(q) ORDER BY q."EndTime" DESC, q."BillingID" DESC), '[]'::jsonb)
       INTO v_result FROM (
         SELECT b.billingid AS "BillingID", b.sessionid AS "SessionID", b.playstationid AS "PlayStationID",
-          p.playstationname AS "PlayStationName", s.starttime AS "StartTime", s.endtime AS "EndTime",
+          p.playstationname AS "PlayStationName", p.playstationtype AS "PlayStationType",
+          s.starttime AS "StartTime", s.endtime AS "EndTime",
           b.playersnumber AS "PlayersNumber", b.durationminutes AS "DurationMinutes",
           b.grossamount AS "GrossAmount", b.discountpercent AS "DiscountPercent",
           b.discountamount AS "DiscountAmount", b.totalamount AS "TotalAmount",
           b.perpersonamount AS "PerPersonAmount", b.createdat AS "CreatedAt",
           COALESCE(ab.addonsamount, 0) AS "AddonsAmount",
           COALESCE(ab.addons, '[]'::jsonb) AS "Addons",
-          round(b.totalamount + COALESCE(ab.addonsamount, 0), 2) AS "GrandTotalAmount"
-        FROM public.billing b JOIN public.sessions s ON s.sessionid = b.sessionid
+          round(b.totalamount + COALESCE(ab.addonsamount, 0), 2) AS "GrandTotalAmount",
+          pd.paymentmethod AS "PaymentMethod",
+          pd.cashamount AS "CashAmount",
+          pd.upiamount AS "UpiAmount",
+          pd.totalreceived AS "TotalReceived",
+          pd.paidat AS "PaidAt"
+        FROM public.billing b
+        JOIN public.sessions s ON s.sessionid = b.sessionid
         JOIN public.playstations p ON p.playstationid = s.playstationid
+        LEFT JOIN public.payment_details pd ON pd.billingid = b.billingid
         LEFT JOIN LATERAL (
           SELECT
             SUM(x.amount * x.quantity) AS addonsamount,
@@ -444,8 +497,15 @@ END IF;
               'Quantity', ab.quantity
             ) ORDER BY ab.billingaddonid)
             FROM public.addons_billing ab WHERE ab.billingid = b.billingid
-          ), '[]'::jsonb) AS "Addons"
-        FROM public.billing b WHERE b.sessionid = (p_args->>'SessionID')::bigint
+          ), '[]'::jsonb) AS "Addons",
+          pd.paymentmethod AS "PaymentMethod",
+          pd.cashamount AS "CashAmount",
+          pd.upiamount AS "UpiAmount",
+          pd.totalreceived AS "TotalReceived",
+          pd.paidat AS "PaidAt"
+        FROM public.billing b
+        LEFT JOIN public.payment_details pd ON pd.billingid = b.billingid
+        WHERE b.sessionid = (p_args->>'SessionID')::bigint
       ) q;
       RETURN v_result;
 
@@ -454,6 +514,45 @@ END IF;
       v_old_billing_id := v_billing_id;
       SELECT * INTO v_old FROM public.billing WHERE billingid = v_billing_id AND isdeleted = FALSE FOR UPDATE;
       IF NOT FOUND THEN RAISE EXCEPTION 'This billing entry is no longer current. Refresh the ledger.'; END IF;
+
+      v_addons_amount := COALESCE((
+        SELECT SUM(amount * quantity)
+        FROM public.addons_billing
+        WHERE billingid = v_old_billing_id
+      ), 0);
+      v_payable := round((p_args->>'TotalAmount')::numeric + v_addons_amount, 2);
+
+      v_payment_method := NULLIF(trim(COALESCE(p_args->>'PaymentMethod', '')), '');
+      IF v_payment_method IS NOT NULL THEN
+        IF v_payment_method NOT IN ('Cash', 'UPI', 'Both') THEN
+          RAISE EXCEPTION 'Choose a valid payment method.';
+        END IF;
+        IF p_args->>'CashAmount' IS NULL OR btrim(p_args->>'CashAmount') = '' THEN
+          RAISE EXCEPTION 'Enter a valid cash amount.';
+        END IF;
+        IF p_args->>'UpiAmount' IS NULL OR btrim(p_args->>'UpiAmount') = '' THEN
+          RAISE EXCEPTION 'Enter a valid UPI amount.';
+        END IF;
+        v_cash_amount := round((p_args->>'CashAmount')::numeric, 2);
+        v_upi_amount := round((p_args->>'UpiAmount')::numeric, 2);
+        IF v_cash_amount < 0 OR v_upi_amount < 0 THEN
+          RAISE EXCEPTION 'Payment amounts cannot be negative.';
+        END IF;
+        v_total_received := round(v_cash_amount + v_upi_amount, 2);
+        IF v_payment_method = 'Cash' AND (v_upi_amount <> 0 OR v_cash_amount <= 0) THEN
+          RAISE EXCEPTION 'Cash payments must include a cash amount and no UPI amount.';
+        END IF;
+        IF v_payment_method = 'UPI' AND (v_cash_amount <> 0 OR v_upi_amount <= 0) THEN
+          RAISE EXCEPTION 'UPI payments must include a UPI amount and no cash amount.';
+        END IF;
+        IF v_payment_method = 'Both' AND (v_cash_amount <= 0 OR v_upi_amount <= 0) THEN
+          RAISE EXCEPTION 'Enter both cash and UPI amounts for a split payment.';
+        END IF;
+        IF v_total_received <> v_payable THEN
+          RAISE EXCEPTION 'Payment total (%) must match the payable amount (%).', v_total_received, v_payable;
+        END IF;
+      END IF;
+
       UPDATE public.billing SET isdeleted = TRUE WHERE billingid = v_billing_id;
       INSERT INTO public.billing(sessionid, playstationid, playersnumber, durationminutes,
         grossamount, discountpercent, discountamount, totalamount, perpersonamount,
@@ -468,6 +567,25 @@ END IF;
       SELECT v_billing_id, addonid, addonname, amount, quantity
       FROM public.addons_billing
       WHERE billingid = v_old_billing_id;
+
+      IF v_payment_method IS NOT NULL THEN
+        INSERT INTO public.payment_details(billingid, sessionid, paymentmethod, cashamount, upiamount, totalreceived, paidat)
+        VALUES (
+          v_billing_id,
+          v_old.sessionid,
+          v_payment_method,
+          v_cash_amount,
+          v_upi_amount,
+          v_total_received,
+          COALESCE((SELECT paidat FROM public.payment_details WHERE billingid = v_old_billing_id), timezone('Asia/Kolkata', CURRENT_TIMESTAMP)::timestamp(0))
+        );
+      ELSE
+        INSERT INTO public.payment_details(billingid, sessionid, paymentmethod, cashamount, upiamount, totalreceived, paidat)
+        SELECT v_billing_id, v_old.sessionid, paymentmethod, cashamount, upiamount, totalreceived, paidat
+        FROM public.payment_details
+        WHERE billingid = v_old_billing_id;
+      END IF;
+
       RETURN jsonb_build_object('BillingID', v_billing_id);
 
     WHEN 'delete_billing' THEN
@@ -477,6 +595,20 @@ END IF;
       IF NOT FOUND THEN RAISE EXCEPTION 'Billing entry not found or already deleted.'; END IF;
       RETURN jsonb_build_object('success', true);
 
+    WHEN 'get_payment_stats' THEN
+      SELECT jsonb_build_object(
+        'CashCollected', COALESCE(SUM(pd.cashamount), 0),
+        'UpiCollected', COALESCE(SUM(pd.upiamount), 0),
+        'TotalCollected', COALESCE(SUM(pd.totalreceived), 0)
+      ) INTO v_result
+      FROM public.payment_details pd
+      JOIN public.billing b ON b.billingid = pd.billingid
+      JOIN public.sessions s ON s.sessionid = b.sessionid
+      WHERE b.isdeleted = FALSE
+        AND s.endtime >= (p_args->>'fromDate')::date
+        AND s.endtime < ((p_args->>'toDate')::date + interval '1 day');
+      RETURN COALESCE(v_result, jsonb_build_object('CashCollected', 0, 'UpiCollected', 0, 'TotalCollected', 0));
+
     WHEN 'delete_playstation' THEN
       UPDATE public.playstations SET isdeleted = TRUE
       WHERE playstationid = (p_args->>'PlayStationID')::integer AND isavailable = TRUE AND isdeleted = FALSE;
@@ -484,7 +616,7 @@ END IF;
       RETURN jsonb_build_object('success', true);
 
     WHEN 'reset_all' THEN
-      TRUNCATE TABLE public.addons_billing, public.addons_session, public.addons, public.billing, public.sessions, public.playstationrates, public.playstations RESTART IDENTITY CASCADE;
+      TRUNCATE TABLE public.payment_details, public.addons_billing, public.addons_session, public.addons, public.billing, public.sessions, public.playstationrates, public.playstations RESTART IDENTITY CASCADE;
       RETURN jsonb_build_object('success', true);
 
     ELSE
@@ -500,7 +632,7 @@ GRANT EXECUTE ON FUNCTION public.grindx_execute(text, jsonb) TO service_role;
 -- Do not expose customer/business data or account records through the public or
 -- authenticated Data API roles. The API uses the server-only service key, which
 -- bypasses RLS.
-REVOKE ALL ON TABLE public.playstations, public.playstationrates, public.sessions, public.billing, public.addons, public.addons_session, public.addons_billing, public.app_users, public.vw_dailybilling FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.playstations, public.playstationrates, public.sessions, public.billing, public.addons, public.addons_session, public.addons_billing, public.payment_details, public.app_users, public.vw_dailybilling FROM PUBLIC, anon, authenticated;
 
 ALTER TABLE public.playstations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.playstationrates ENABLE ROW LEVEL SECURITY;
@@ -509,4 +641,5 @@ ALTER TABLE public.billing ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.addons ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.addons_session ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.addons_billing ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.payment_details ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_users ENABLE ROW LEVEL SECURITY;

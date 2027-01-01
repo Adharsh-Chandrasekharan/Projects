@@ -111,9 +111,12 @@ export const usePlaystations = () => {
     }
   }, [getAllPlaystations]);
 
-  const endSession = useCallback(async (PlayStationID: number): Promise<ActionResult> => {
+  const endSession = useCallback(async (
+    PlayStationID: number,
+    payment: { PaymentMethod: 'Cash' | 'UPI' | 'Both'; CashAmount: number; UpiAmount: number },
+  ): Promise<ActionResult> => {
     try {
-      const response = await window.ipcRenderer.invoke(IPC.End, { PlayStationID });
+      const response = await window.ipcRenderer.invoke(IPC.End, { PlayStationID, ...payment });
       if (response.code !== 1) return { success: false, message: response.msg || 'Could not end session.' };
       await getAllPlaystations();
       return { success: true, data: response.msg };
