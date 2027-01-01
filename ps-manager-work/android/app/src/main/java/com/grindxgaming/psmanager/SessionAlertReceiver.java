@@ -70,6 +70,7 @@ public class SessionAlertReceiver extends BroadcastReceiver {
         int id
     ) {
         try {
+            SessionAlertPlugin.ensureChannels(context);
             Notification.Builder builder;
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -81,12 +82,20 @@ public class SessionAlertReceiver extends BroadcastReceiver {
                 builder = new Notification.Builder(context);
             }
 
+            String title = intent.getStringExtra("title");
+            String body = intent.getStringExtra("body");
+
             builder
                 .setSmallIcon(context.getApplicationInfo().icon)
-                .setContentTitle(intent.getStringExtra("title"))
-                .setContentText(intent.getStringExtra("body"))
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(new Notification.BigTextStyle().bigText(body))
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
                 .setAutoCancel(true)
-                .setPriority(Notification.PRIORITY_DEFAULT);
+                .setPriority(Notification.PRIORITY_HIGH);
 
             NotificationManager manager =
                 (NotificationManager) context.getSystemService(
@@ -408,6 +417,13 @@ public class SessionAlertReceiver extends BroadcastReceiver {
                     speech[0].stop();
                     speech[0].shutdown();
                     speech[0] = null;
+                }
+            } catch (Exception ignored) {
+            }
+
+            try {
+                if (wakeLock[0] != null && wakeLock[0].isHeld()) {
+                    wakeLock[0].release();
                 }
             } catch (Exception ignored) {
             }

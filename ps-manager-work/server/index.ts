@@ -26,11 +26,16 @@ const allowedOrigins = (
   process.env.WEB_ORIGIN || 'http://localhost:5173,capacitor://localhost,https://localhost,http://localhost'
 ).split(',').map(value => value.trim()).filter(Boolean);
 
+// Trust the hosting platform's proxy so req.ip reflects the real client.
+app.set('trust proxy', 1);
+
 app.use(helmet());
 
 app.use(cors({
   origin(origin, callback) {
-    if (!origin || origin === 'null' || allowedOrigins.includes(origin)) {
+    // Requests without an Origin header come from non-browser clients such as
+    // the Electron main process. Browser origins must be explicitly allowed.
+    if (!origin || allowedOrigins.includes(origin)) {
       return callback(null, true);
     }
     callback(new Error('Origin not allowed.'));
@@ -40,6 +45,75 @@ app.use(cors({
 }));
 
 app.use(express.json({ limit: '1mb' }));
+
+const BCRYPT_ROUNDS = 10;
+
+// Best-effort in-memory login throttling. Serverless instances do not share
+// memory, so use platform-level rate limiting as well in production.
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 10;
+
+type LoginAttempt = { failures: number; windowStartedAt: number };
+
+const loginAttempts = new Map<string, LoginAttempt>();
+
+function getLoginAttemptKey(scope: 'ip' | 'user', value: string): string {
+  return `${scope}:${value.toLowerCase()}`;
+}
+
+function isLoginThrottled(keys: string[]): number {
+  const now = Date.now();
+  let retryAfterSeconds = 0;
+
+  for (const key of keys) {
+    const attempt = loginAttempts.get(key);
+
+    if (!attempt) continue;
+
+    if (now - attempt.windowStartedAt >= LOGIN_WINDOW_MS) {
+      loginAttempts.delete(key);
+      continue;
+    }
+
+    if (attempt.failures >= LOGIN_MAX_FAILURES) {
+      retryAfterSeconds = Math.max(
+        retryAfterSeconds,
+        Math.ceil((attempt.windowStartedAt + LOGIN_WINDOW_MS - now) / 1000)
+      );
+    }
+  }
+
+  return retryAfterSeconds;
+}
+
+function recordLoginFailure(keys: string[]): void {
+  const now = Date.now();
+
+  for (const key of keys) {
+    const attempt = loginAttempts.get(key);
+
+    if (!attempt || now - attempt.windowStartedAt >= LOGIN_WINDOW_MS) {
+      loginAttempts.set(key, { failures: 1, windowStartedAt: now });
+    } else {
+      attempt.failures += 1;
+    }
+  }
+
+  // Keep the map from growing without bound.
+  if (loginAttempts.size > 10_000) {
+    for (const [key, attempt] of loginAttempts) {
+      if (now - attempt.windowStartedAt >= LOGIN_WINDOW_MS) {
+        loginAttempts.delete(key);
+      }
+    }
+  }
+}
+
+function clearLoginFailures(keys: string[]): void {
+  for (const key of keys) {
+    loginAttempts.delete(key);
+  }
+}
 
 function safeEqual(a: string, b: string): boolean {
   const left = Buffer.from(a);
@@ -141,8 +215,27 @@ app.post('/api/auth/login', asyncRoute(async (req, res) => {
       ? req.body.password
       : '';
 
-  if (!username || !password) {
+  const throttleKeys = [
+    getLoginAttemptKey('ip', req.ip || 'unknown'),
+    getLoginAttemptKey('user', username),
+  ];
+
+  const rejectInvalidCredentials = () => {
+    recordLoginFailure(throttleKeys);
     return res.status(401).json({ message: 'Invalid credentials.' });
+  };
+
+  const retryAfterSeconds = isLoginThrottled(throttleKeys);
+
+  if (retryAfterSeconds > 0) {
+    res.setHeader('Retry-After', String(retryAfterSeconds));
+    return res.status(429).json({
+      message: 'Too many failed login attempts. Try again later.',
+    });
+  }
+
+  if (!username || !password) {
+    return rejectInvalidCredentials();
   }
 
   let user = await db.getAppUserByUsername(username);
@@ -152,7 +245,7 @@ app.post('/api/auth/login', asyncRoute(async (req, res) => {
       !user.is_active ||
       !(await bcrypt.compare(password, user.password_hash))
     ) {
-      return res.status(401).json({ message: 'Invalid credentials.' });
+      return rejectInvalidCredentials();
     }
   } else {
     // One-time migration of the existing environment-based owner account.
@@ -163,10 +256,10 @@ app.post('/api/auth/login', asyncRoute(async (req, res) => {
       safeEqual(password, ADMIN_PASSWORD);
 
     if (!isLegacyOwner) {
-      return res.status(401).json({ message: 'Invalid credentials.' });
+      return rejectInvalidCredentials();
     }
 
-    const passwordHash = await bcrypt.hash(password, 12);
+    const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
 
     try {
       user = await db.createAppUser({
@@ -183,7 +276,7 @@ app.post('/api/auth/login', asyncRoute(async (req, res) => {
         !user.is_active ||
         !(await bcrypt.compare(password, user.password_hash))
       ) {
-        return res.status(401).json({ message: 'Invalid credentials.' });
+        return rejectInvalidCredentials();
       }
     }
   }
@@ -191,6 +284,8 @@ app.post('/api/auth/login', asyncRoute(async (req, res) => {
   if (user.role !== 'owner' && user.role !== 'partner') {
     return res.status(403).json({ message: 'Invalid account role.' });
   }
+
+  clearLoginFailures(throttleKeys);
 
   const token = jwt.sign(
     {
@@ -253,6 +348,62 @@ app.post('/api/auth/verify-password', asyncRoute(async (req, res) => {
   return res.json({ valid: true });
 }));
 
+// Change the password of the currently authenticated account.
+app.post('/api/auth/change-password', asyncRoute(async (req, res) => {
+  const auth = getAuth(req);
+
+  if (!auth?.userId) {
+    return res.status(401).json({
+      message: 'Authentication required.',
+    });
+  }
+
+  const currentPassword =
+    typeof req.body?.currentPassword === 'string'
+      ? req.body.currentPassword
+      : '';
+
+  const newPassword =
+    typeof req.body?.newPassword === 'string'
+      ? req.body.newPassword
+      : '';
+
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({
+      message: 'Current and new passwords are required.',
+    });
+  }
+
+  if (newPassword.length < 12) {
+    return res.status(400).json({
+      message: 'New password must contain at least 12 characters.',
+    });
+  }
+
+  if (currentPassword === newPassword) {
+    return res.status(400).json({
+      message: 'New password must be different from the current password.',
+    });
+  }
+
+  const user = await db.getAppUserById(auth.userId);
+
+  if (
+    !user ||
+    !user.is_active ||
+    !(await bcrypt.compare(currentPassword, user.password_hash))
+  ) {
+    return res.status(401).json({
+      message: 'Current password is incorrect.',
+    });
+  }
+
+  const passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+  await db.updateAppUserPassword(auth.userId, passwordHash);
+
+  res.json({ success: true });
+}));
+
 // Return the currently authenticated account and role.
 app.get('/api/auth/me', (req, res) => {
   const auth = getAuth(req);
@@ -297,7 +448,7 @@ app.post('/api/admin/users', requireOwner, asyncRoute(async (req, res) => {
     });
   }
 
-  const passwordHash = await bcrypt.hash(password, 12);
+  const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
 
   const user = await db.createAppUser({
     username,
@@ -343,6 +494,26 @@ app.put('/api/consoles/:id/rates', asyncRoute(async (req, res) => {
 // Delete console
 app.delete('/api/consoles/:id', asyncRoute(async (req, res) => {
   await db.deletePlaystation(Number(req.params.id));
+  res.json({ success: true });
+}));
+
+// Add-ons setup
+app.get('/api/addons', asyncRoute(async (_req, res) => {
+  res.json(await db.getAddons());
+}));
+
+app.post('/api/addons', asyncRoute(async (req, res) => {
+  const id = await db.addAddon(req.body || {});
+  res.status(201).json({ id });
+}));
+
+app.put('/api/addons/:id', asyncRoute(async (req, res) => {
+  await db.updateAddon(Number(req.params.id), req.body || {});
+  res.json({ success: true });
+}));
+
+app.delete('/api/addons/:id', asyncRoute(async (req, res) => {
+  await db.deleteAddon(Number(req.params.id));
   res.json({ success: true });
 }));
 
@@ -395,6 +566,23 @@ app.post('/api/sessions/reserve', asyncRoute(async (req, res) => {
   res.status(201).json(result);
 }));
 
+// Add/remove add-ons on the active session for a console
+app.post('/api/sessions/addons', asyncRoute(async (req, res) => {
+  const result = await db.addSessionAddon(
+    Number(req.body?.PlayStationID),
+    Number(req.body?.AddonID)
+  );
+  res.status(201).json(result);
+}));
+
+app.post('/api/sessions/addons/remove', asyncRoute(async (req, res) => {
+  await db.removeSessionAddon(
+    Number(req.body?.PlayStationID),
+    Number(req.body?.SessionAddonID)
+  );
+  res.json({ success: true });
+}));
+
 // End session and create billing record
 app.post('/api/sessions/end', asyncRoute(async (req, res) => {
   const result = await db.endSession(
@@ -419,6 +607,16 @@ app.post('/api/sessions/extend', asyncRoute(async (req, res) => {
     Number(req.body.additionalMinutes)
   );
   res.json({ success: true });
+}));
+
+// Change the player count and/or booked duration of an active session.
+app.post('/api/sessions/modify', asyncRoute(async (req, res) => {
+  const result = await db.modifySession(
+    Number(req.body.PlayStationID),
+    Number(req.body.PlayersNumber),
+    Number(req.body.DurationMinutes)
+  );
+  res.json(result);
 }));
 
 app.get('/api/health/database', asyncRoute(async (_req, res) => {

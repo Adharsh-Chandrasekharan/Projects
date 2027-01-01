@@ -6,6 +6,13 @@ export const IPC = {
   End: 'End Session',
   AddPlayers: 'Add Players',
   ExtendTime: 'Extend Time',
+  ModifySession: 'Modify Session',
+  AddSessionAddon: 'Add Session Addon',
+  RemoveSessionAddon: 'Remove Session Addon',
+  GetAddons: 'Get Addons',
+  AddAddon: 'Add Addon',
+  UpdateAddon: 'Update Addon',
+  DeleteAddon: 'Delete Addon',
   UpdateRates: 'Update Console Rates',
   Delete: 'Delete Console',
   Reset: 'Reset DataBase',
@@ -22,6 +29,8 @@ export const IPC = {
   Logout: 'API Logout',
   AuthExpired: 'API Auth Expired',
   VerifyPassword: 'API Verify Password',
+  CreateUser: 'API Create User',
+  ChangePassword: 'API Change Password',
 } as const;
 
 export const lables = {

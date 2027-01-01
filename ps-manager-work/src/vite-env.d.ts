@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+/* eslint-disable @typescript-eslint/no-explicit-any -- The Electron/browser IPC bridge returns dynamically shaped payloads per channel. */
 
 export {};
 

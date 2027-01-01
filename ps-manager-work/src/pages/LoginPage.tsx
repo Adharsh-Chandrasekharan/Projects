@@ -1,5 +1,5 @@
 
-import { FormEvent, useState } from 'react';
+import { FormEvent, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { IPC } from '../../common/constants';
 import logo from '../assets/logo.png';
@@ -14,10 +14,14 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState('');
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (submittingRef.current) return;
+
+    submittingRef.current = true;
     setError('');
     setLoading(true);
 
@@ -48,6 +52,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };
@@ -91,7 +96,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
               required
               value={username}
               onChange={(event) => setUsername(event.target.value)}
-              className="w-full rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-3 text-white outline-none transition focus:border-red-500"
+              className="min-h-12 w-full rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-3 text-base text-white outline-none transition focus:border-red-500 sm:text-sm"
               placeholder="Enter username"
             />
           </div>
@@ -111,7 +116,7 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
               required
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              className="w-full rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-3 text-white outline-none transition focus:border-red-500"
+              className="min-h-12 w-full rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-3 text-base text-white outline-none transition focus:border-red-500 sm:text-sm"
               placeholder="Enter password"
             />
           </div>
@@ -128,9 +133,9 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
           <button
             type="submit"
             disabled={loading || !username.trim() || !password}
-            className="w-full rounded-lg bg-red-700 py-3 font-semibold transition hover:bg-red-600 disabled:cursor-not-allowed disabled:opacity-50"
+            className="min-h-12 w-full rounded-lg bg-red-700 py-3 font-semibold transition hover:bg-red-600 disabled:cursor-wait disabled:opacity-50"
           >
-            {loading ? 'Signing in...' : 'Sign in'}
+            {loading ? 'Signing in…' : 'Sign in'}
           </button>
         </form>
 

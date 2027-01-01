@@ -1,7 +1,7 @@
 import { useNavigate } from 'react-router-dom';
 import { Playstation } from '../../types';
-import ElapsedTimer from '../ElapsedTimer';
-import imagePath from '../../assets/photo1.jpg';
+import RemainingTimer from '../RemainingTimer';
+import { getConsoleImage } from '../../functions/consoleImages';
 
 interface PsListItemProps {
   ps: Playstation;
@@ -19,12 +19,16 @@ const PsListItem: React.FC<PsListItemProps> = ({ ps }) => {
       title={`Manage ${ps.PlayStationName}`}
     >
       <div className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-neutral-800">
-        <img src={imagePath} alt="PlayStation" className="h-full w-full object-cover" />
+        <img src={getConsoleImage(ps.PlayStationType)} alt={`${ps.PlayStationType} console`} className="h-full w-full object-cover" />
       </div>
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-semibold text-white">{ps.PlayStationName}</p>
         <p className="truncate text-xs text-neutral-500">{ps.PlayStationType} · Console #{ps.PlayStationID}</p>
-        {busy && <ElapsedTimer startTime={ps.StartTime} compact />}
+        {busy && (
+          <span className="mt-1 block">
+            <RemainingTimer startTime={ps.StartTime} durationMinutes={ps.ActiveDurationMinutes} compact />
+          </span>
+        )}
       </div>
       <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${busy ? 'bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,.6)]' : 'bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,.5)]'}`} />
     </button>

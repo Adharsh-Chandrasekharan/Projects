@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 import android.app.Notification;
+import android.app.NotificationChannel;
 import android.app.NotificationManager;
 
 import android.net.Uri;
@@ -30,8 +31,57 @@ import android.net.Uri;
 @CapacitorPlugin(name = "SessionAlert")
 public class SessionAlertPlugin extends Plugin {
 
-    static final String CHANNEL_ID = "default";
+    static final String CHANNEL_ID = "session_alerts";
+    static final String ONGOING_CHANNEL_ID = "session_active";
     static final String PREFS = "grindx_session_alerts";
+
+    /**
+     * Android 8+ ignores per-notification sound/vibration settings and uses the
+     * channel instead. Both channels are silent because SessionAlertReceiver
+     * plays the chosen alert sound and vibration pattern itself (avoiding any
+     * duplicated system sound, including while the app is closed or locked).
+     */
+    static void ensureChannels(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+
+        NotificationManager manager = (NotificationManager) context.getSystemService(
+            Context.NOTIFICATION_SERVICE
+        );
+
+        if (manager == null) return;
+
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+            NotificationChannel alertChannel = new NotificationChannel(
+                CHANNEL_ID,
+                "Session time-up alerts",
+                NotificationManager.IMPORTANCE_HIGH
+            );
+
+            alertChannel.setDescription(
+                "Alarm when a console session's booked time ends"
+            );
+            alertChannel.setSound(null, null);
+            alertChannel.enableVibration(false);
+            alertChannel.setShowBadge(true);
+            manager.createNotificationChannel(alertChannel);
+        }
+
+        if (manager.getNotificationChannel(ONGOING_CHANNEL_ID) == null) {
+            NotificationChannel ongoingChannel = new NotificationChannel(
+                ONGOING_CHANNEL_ID,
+                "Active session countdown",
+                NotificationManager.IMPORTANCE_LOW
+            );
+
+            ongoingChannel.setDescription(
+                "Ongoing countdown for active console sessions"
+            );
+            ongoingChannel.setSound(null, null);
+            ongoingChannel.enableVibration(false);
+            ongoingChannel.setShowBadge(false);
+            manager.createNotificationChannel(ongoingChannel);
+        }
+    }
 
     private android.content.SharedPreferences prefs() {
         return getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -98,10 +148,11 @@ public class SessionAlertPlugin extends Plugin {
         int consoleId) {
     try {
         Context context = getContext();
+        ensureChannels(context);
         Notification.Builder builder;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder = new Notification.Builder(context, CHANNEL_ID);
+            builder = new Notification.Builder(context, ONGOING_CHANNEL_ID);
         } else {
             builder = new Notification.Builder(context);
         }
@@ -122,6 +173,8 @@ public class SessionAlertPlugin extends Plugin {
             .setUsesChronometer(true)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_PROGRESS)
             .setContentIntent(createConsolePendingIntent(id, consoleId))
             .setAutoCancel(false);
 
@@ -157,6 +210,8 @@ public class SessionAlertPlugin extends Plugin {
 
         int id = idValue;
         long expiry = expiryValue;
+
+        ensureChannels(getContext());
 
         Integer consoleIdValue = call.getInt("consoleId");
         Integer durationValue = call.getInt("durationMinutes");

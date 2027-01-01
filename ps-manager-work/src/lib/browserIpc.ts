@@ -6,15 +6,15 @@ type UserRole = 'owner' | 'partner';
 
 type Result = {
   code: number;
-  msg?: any;
+  msg?: unknown;
   authenticated?: boolean;
   role?: UserRole;
   username?: string;
 };
 
-const listeners = new Map<string, Set<(...args: any[]) => void>>();
+const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
 
-function emit(channel: string, ...args: any[]) {
+function emit(channel: string, ...args: unknown[]) {
   listeners.get(channel)?.forEach((listener) => {
     listener(...args);
   });
@@ -91,8 +91,8 @@ async function apiRequest(
   return payload;
 }
 
-async function invoke(channel: string, ...args: any[]): Promise<Result> {
-  const input = args[0] || {};
+async function invoke(channel: string, ...args: unknown[]): Promise<Result> {
+  const input = (args[0] ?? {}) as Record<string, unknown>;
 
   try {
     // Check current authentication and retrieve the server-verified role.
@@ -169,6 +169,36 @@ async function invoke(channel: string, ...args: any[]): Promise<Result> {
       };
     }
 
+    // Change the signed-in account password
+    if (channel === IPC.ChangePassword) {
+      return {
+        code: 1,
+        msg: await apiRequest(
+          '/api/auth/change-password',
+          'POST',
+          {
+            currentPassword: String(input.currentPassword || ''),
+            newPassword: String(input.newPassword || ''),
+          }
+        ),
+      };
+    }
+
+    // Create a partner account (owner only, enforced by the API)
+    if (channel === IPC.CreateUser) {
+      return {
+        code: 1,
+        msg: await apiRequest(
+          '/api/admin/users',
+          'POST',
+          {
+            username: String(input.username || ''),
+            password: String(input.password || ''),
+          }
+        ),
+      };
+    }
+
     // Logout
     if (channel === IPC.Logout) {
       clearAuthentication();
@@ -190,7 +220,7 @@ async function invoke(channel: string, ...args: any[]): Promise<Result> {
       return {
         code: 1,
         msg: consoles.find(
-          (item: any) =>
+          (item: { PlayStationID?: number | string }) =>
             Number(item.PlayStationID) === Number(created.id)
         ),
       };
@@ -232,6 +262,63 @@ async function invoke(channel: string, ...args: any[]): Promise<Result> {
       return {
         code: 1,
         msg: await apiRequest('/api/sessions/extend', 'POST', input),
+      };
+    }
+
+    if (channel === IPC.ModifySession) {
+      return {
+        code: 1,
+        msg: await apiRequest('/api/sessions/modify', 'POST', input),
+      };
+    }
+
+    if (channel === IPC.AddSessionAddon) {
+      return {
+        code: 1,
+        msg: await apiRequest('/api/sessions/addons', 'POST', input),
+      };
+    }
+
+    if (channel === IPC.RemoveSessionAddon) {
+      return {
+        code: 1,
+        msg: await apiRequest('/api/sessions/addons/remove', 'POST', input),
+      };
+    }
+
+    // Add-ons setup
+    if (channel === IPC.GetAddons) {
+      return {
+        code: 1,
+        msg: await apiRequest('/api/addons'),
+      };
+    }
+
+    if (channel === IPC.AddAddon) {
+      return {
+        code: 1,
+        msg: await apiRequest('/api/addons', 'POST', input),
+      };
+    }
+
+    if (channel === IPC.UpdateAddon) {
+      return {
+        code: 1,
+        msg: await apiRequest(
+          `/api/addons/${Number(input.AddonID)}`,
+          'PUT',
+          input
+        ),
+      };
+    }
+
+    if (channel === IPC.DeleteAddon) {
+      return {
+        code: 1,
+        msg: await apiRequest(
+          `/api/addons/${Number(input.AddonID)}`,
+          'DELETE'
+        ),
       };
     }
 
@@ -330,7 +417,7 @@ export function installBrowserIpc() {
 
   window.ipcRenderer = {
     invoke,
-    on: (channel: string, listener: (...args: any[]) => void) => {
+    on: (channel: string, listener: (...args: unknown[]) => void) => {
       if (!listeners.has(channel)) {
         listeners.set(channel, new Set());
       }

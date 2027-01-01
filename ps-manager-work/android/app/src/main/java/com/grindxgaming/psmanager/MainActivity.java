@@ -19,6 +19,9 @@ public class MainActivity extends BridgeActivity {
         // Register the custom Capacitor plugin before the bridge starts.
         registerPlugin(SessionAlertPlugin.class);
 
+        // Dedicated silent channels; the receiver plays sound/vibration itself.
+        SessionAlertPlugin.ensureChannels(this);
+
         // Create the existing default channel silently on fresh installs.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager manager =

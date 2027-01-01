@@ -17,6 +17,11 @@ DECLARE
   v_id integer;
   v_session_id bigint;
   v_billing_id bigint;
+  v_old_billing_id bigint;
+  v_addon_id integer;
+  v_addon_name text;
+  v_addon_amount numeric(10,2);
+  v_addons_amount numeric(10,2);
   v_players integer;
   v_duration integer;
   v_additional integer;
@@ -57,6 +62,22 @@ BEGIN
           'ActiveDiscountAmount', s.discountamount,
           'ActiveTotalAmount', s.totalamount,
           'ActivePerPersonAmount', s.perpersonamount,
+          'ActiveAddonsAmount', COALESCE((
+            SELECT SUM(a.amount * a.quantity)
+            FROM public.addons_session a
+            WHERE a.sessionid = s.sessionid
+          ), 0),
+          'ActiveAddons', COALESCE((
+            SELECT jsonb_agg(jsonb_build_object(
+              'SessionAddonID', a.sessionaddonid,
+              'AddonID', a.addonid,
+              'AddonName', a.addonname,
+              'Amount', a.amount,
+              'Quantity', a.quantity
+            ) ORDER BY a.sessionaddonid)
+            FROM public.addons_session a
+            WHERE a.sessionid = s.sessionid
+          ), '[]'::jsonb),
           'rates', COALESCE((
             SELECT jsonb_agg(jsonb_build_object(
               'PlayersNumber', r.playersnumber,
@@ -115,6 +136,83 @@ BEGIN
       INSERT INTO public.playstationrates(playstationid, playersnumber, hourlyamount, halfhouramount)
       SELECT v_id, (r->>'PlayersNumber')::smallint, (r->>'HourlyAmount')::numeric, (r->>'HalfHourAmount')::numeric
       FROM jsonb_array_elements(p_args->'rates') r;
+      RETURN jsonb_build_object('success', true);
+
+    WHEN 'get_addons' THEN
+      SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'AddonID', a.addonid,
+        'AddonName', a.addonname,
+        'Amount', a.amount
+      ) ORDER BY lower(a.addonname), a.addonid), '[]'::jsonb)
+      INTO v_result
+      FROM public.addons a
+      WHERE a.isdeleted = FALSE;
+      RETURN v_result;
+
+    WHEN 'add_addon' THEN
+      v_addon_name := trim(COALESCE(p_args->>'AddonName', ''));
+      IF v_addon_name = '' OR char_length(v_addon_name) > 100 THEN
+        RAISE EXCEPTION 'Enter an add-on name (maximum 100 characters).';
+      END IF;
+      IF p_args->>'Amount' IS NULL OR btrim(p_args->>'Amount') = '' THEN
+        RAISE EXCEPTION 'Enter a valid add-on amount.';
+      END IF;
+      v_addon_amount := round((p_args->>'Amount')::numeric, 2);
+      IF v_addon_amount < 0 THEN
+        RAISE EXCEPTION 'Add-on amount must be zero or more.';
+      END IF;
+      IF EXISTS (
+        SELECT 1 FROM public.addons
+        WHERE isdeleted = FALSE AND lower(addonname) = lower(v_addon_name)
+          AND amount = v_addon_amount
+      ) THEN
+        RAISE EXCEPTION 'An add-on with this name and amount already exists.';
+      END IF;
+      INSERT INTO public.addons(addonname, amount, isdeleted)
+      VALUES (v_addon_name, v_addon_amount, FALSE)
+      RETURNING addonid INTO v_addon_id;
+      RETURN jsonb_build_object('id', v_addon_id);
+
+    WHEN 'update_addon' THEN
+      v_addon_id := (p_args->>'AddonID')::integer;
+      v_addon_name := trim(COALESCE(p_args->>'AddonName', ''));
+      IF v_addon_id IS NULL OR v_addon_id <= 0 THEN
+        RAISE EXCEPTION 'Choose a valid add-on.';
+      END IF;
+      IF v_addon_name = '' OR char_length(v_addon_name) > 100 THEN
+        RAISE EXCEPTION 'Enter an add-on name (maximum 100 characters).';
+      END IF;
+      IF p_args->>'Amount' IS NULL OR btrim(p_args->>'Amount') = '' THEN
+        RAISE EXCEPTION 'Enter a valid add-on amount.';
+      END IF;
+      v_addon_amount := round((p_args->>'Amount')::numeric, 2);
+      IF v_addon_amount < 0 THEN
+        RAISE EXCEPTION 'Add-on amount must be zero or more.';
+      END IF;
+      PERFORM 1 FROM public.addons
+        WHERE addonid = v_addon_id AND isdeleted = FALSE FOR UPDATE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'Add-on not found or already deleted.';
+      END IF;
+      IF EXISTS (
+        SELECT 1 FROM public.addons
+        WHERE isdeleted = FALSE AND lower(addonname) = lower(v_addon_name)
+          AND amount = v_addon_amount
+          AND addonid <> v_addon_id
+      ) THEN
+        RAISE EXCEPTION 'An add-on with this name and amount already exists.';
+      END IF;
+      UPDATE public.addons
+      SET addonname = v_addon_name, amount = v_addon_amount
+      WHERE addonid = v_addon_id;
+      RETURN jsonb_build_object('success', true);
+
+    WHEN 'delete_addon' THEN
+      UPDATE public.addons SET isdeleted = TRUE
+      WHERE addonid = (p_args->>'AddonID')::integer AND isdeleted = FALSE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'Add-on not found or already deleted.';
+      END IF;
       RETURN jsonb_build_object('success', true);
 
     WHEN 'reserve' THEN
@@ -183,6 +281,82 @@ END IF;
         totalamount = v_total, perpersonamount = v_per_person WHERE sessionid = v_session.sessionid;
       RETURN jsonb_build_object('success', true);
 
+    WHEN 'modify_session' THEN
+      v_id := (p_args->>'PlayStationID')::integer;
+      v_players := (p_args->>'PlayersNumber')::integer;
+      v_duration := (p_args->>'DurationMinutes')::integer;
+      IF v_players IS NULL OR v_players NOT BETWEEN 1 AND 4 THEN
+        RAISE EXCEPTION 'Player count must be between 1 and 4.';
+      END IF;
+      IF v_duration IS NULL OR v_duration < 30 OR v_duration % 30 <> 0 THEN
+        RAISE EXCEPTION 'Session duration must be a positive 30-minute increment.';
+      END IF;
+      SELECT * INTO v_session FROM public.sessions
+        WHERE playstationid = v_id AND endtime IS NULL ORDER BY sessionid DESC LIMIT 1 FOR UPDATE;
+      IF NOT FOUND THEN RAISE EXCEPTION 'No active session was found for this console.'; END IF;
+      IF v_session.playersnumber = v_players AND v_session.durationminutes = v_duration THEN
+        RAISE EXCEPTION 'Choose a different player count or duration.';
+      END IF;
+      SELECT hourlyamount, halfhouramount INTO v_rate FROM public.playstationrates WHERE playstationid = v_id AND playersnumber = v_players;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'No saved rate exists for % player(s). Edit this console rates in setup.', v_players;
+      END IF;
+      IF (v_duration >= 60 AND v_rate.hourlyamount <= 0) OR (v_duration % 60 = 30 AND v_rate.halfhouramount <= 0) THEN
+        RAISE EXCEPTION 'No usable rate is configured for % player(s). Update this console rates before changing the session.', v_players;
+      END IF;
+      v_hourly := v_rate.hourlyamount; v_half := v_rate.halfhouramount;
+      v_gross := round(floor(v_duration / 60.0) * v_hourly + CASE WHEN v_duration % 60 = 30 THEN v_half ELSE 0 END, 2);
+      v_discount := COALESCE(v_session.discountpercent, 0);
+      v_discount_amount := round(v_gross * v_discount / 100, 2);
+      v_total := round(v_gross - v_discount_amount, 2);
+      v_per_person := round(v_total / v_players, 2);
+      UPDATE public.sessions SET playersnumber = v_players, durationminutes = v_duration,
+        hourlyrate = v_hourly, halfhourrate = v_half, grossamount = v_gross,
+        discountpercent = v_discount, discountamount = v_discount_amount,
+        totalamount = v_total, perpersonamount = v_per_person
+      WHERE sessionid = v_session.sessionid;
+      RETURN jsonb_build_object('SessionID', v_session.sessionid, 'PlayStationID', v_id,
+        'PlayersNumber', v_players, 'DurationMinutes', v_duration,
+        'StartTime', to_char(v_session.starttime, 'YYYY-MM-DD"T"HH24:MI:SS'),
+        'EndTime', to_char(v_session.starttime + make_interval(mins => v_duration), 'YYYY-MM-DD"T"HH24:MI:SS'),
+        'GrossAmount', v_gross, 'DiscountPercent', v_discount,
+        'DiscountAmount', v_discount_amount, 'TotalAmount', v_total,
+        'PerPersonAmount', v_per_person, 'HourlyRate', v_hourly, 'HalfHourRate', v_half);
+
+    WHEN 'add_session_addon' THEN
+      v_id := (p_args->>'PlayStationID')::integer;
+      v_addon_id := (p_args->>'AddonID')::integer;
+      SELECT * INTO v_session FROM public.sessions
+        WHERE playstationid = v_id AND endtime IS NULL ORDER BY sessionid DESC LIMIT 1 FOR UPDATE;
+      IF NOT FOUND THEN RAISE EXCEPTION 'No active session was found for this console.'; END IF;
+      SELECT addonname, amount INTO v_addon_name, v_addon_amount
+      FROM public.addons
+      WHERE addonid = v_addon_id AND isdeleted = FALSE;
+      IF NOT FOUND THEN RAISE EXCEPTION 'Add-on not found or no longer available.'; END IF;
+      INSERT INTO public.addons_session(sessionid, addonid, addonname, amount, quantity)
+      VALUES (v_session.sessionid, v_addon_id, v_addon_name, v_addon_amount, 1)
+      RETURNING sessionaddonid INTO v_session_id;
+      RETURN jsonb_build_object(
+        'SessionAddonID', v_session_id,
+        'AddonID', v_addon_id,
+        'AddonName', v_addon_name,
+        'Amount', v_addon_amount,
+        'Quantity', 1
+      );
+
+    WHEN 'remove_session_addon' THEN
+      v_id := (p_args->>'PlayStationID')::integer;
+      SELECT * INTO v_session FROM public.sessions
+        WHERE playstationid = v_id AND endtime IS NULL ORDER BY sessionid DESC LIMIT 1 FOR UPDATE;
+      IF NOT FOUND THEN RAISE EXCEPTION 'No active session was found for this console.'; END IF;
+      DELETE FROM public.addons_session
+      WHERE sessionaddonid = (p_args->>'SessionAddonID')::bigint
+        AND sessionid = v_session.sessionid;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'Add-on was not found on this session. Refresh and try again.';
+      END IF;
+      RETURN jsonb_build_object('success', true);
+
     WHEN 'end_session' THEN
       v_id := (p_args->>'PlayStationID')::integer;
       SELECT * INTO v_session FROM public.sessions
@@ -196,13 +370,25 @@ END IF;
       VALUES (v_session.sessionid, v_id, v_session.playersnumber, v_session.durationminutes,
         v_session.grossamount, v_session.discountpercent, v_session.discountamount,
         v_session.totalamount, v_session.perpersonamount) RETURNING billingid INTO v_billing_id;
+      INSERT INTO public.addons_billing(billingid, addonid, addonname, amount, quantity)
+      SELECT v_billing_id, addonid, addonname, amount, quantity
+      FROM public.addons_session
+      WHERE sessionid = v_session.sessionid;
+      v_addons_amount := COALESCE((
+        SELECT SUM(amount * quantity)
+        FROM public.addons_session
+        WHERE sessionid = v_session.sessionid
+      ), 0);
       RETURN jsonb_build_object('SessionID', v_session.sessionid, 'PlayStationID', v_id,
         'PlayersNumber', v_session.playersnumber, 'DurationMinutes', v_session.durationminutes,
         'StartTime', to_char(v_session.starttime, 'YYYY-MM-DD"T"HH24:MI:SS'),
         'EndTime', to_char(v_end, 'YYYY-MM-DD"T"HH24:MI:SS'),
         'GrossAmount', v_session.grossamount, 'DiscountPercent', v_session.discountpercent,
         'DiscountAmount', v_session.discountamount, 'TotalAmount', v_session.totalamount,
-        'PerPersonAmount', v_session.perpersonamount, 'BillingID', v_billing_id);
+        'PerPersonAmount', v_session.perpersonamount,
+        'AddonsAmount', v_addons_amount,
+        'GrandTotalAmount', round(v_session.totalamount + v_addons_amount, 2),
+        'BillingID', v_billing_id);
 
     WHEN 'get_ledger' THEN
       SELECT COALESCE(jsonb_agg(to_jsonb(q) ORDER BY q."EndTime" DESC, q."BillingID" DESC), '[]'::jsonb)
@@ -212,9 +398,25 @@ END IF;
           b.playersnumber AS "PlayersNumber", b.durationminutes AS "DurationMinutes",
           b.grossamount AS "GrossAmount", b.discountpercent AS "DiscountPercent",
           b.discountamount AS "DiscountAmount", b.totalamount AS "TotalAmount",
-          b.perpersonamount AS "PerPersonAmount", b.createdat AS "CreatedAt"
+          b.perpersonamount AS "PerPersonAmount", b.createdat AS "CreatedAt",
+          COALESCE(ab.addonsamount, 0) AS "AddonsAmount",
+          COALESCE(ab.addons, '[]'::jsonb) AS "Addons",
+          round(b.totalamount + COALESCE(ab.addonsamount, 0), 2) AS "GrandTotalAmount"
         FROM public.billing b JOIN public.sessions s ON s.sessionid = b.sessionid
         JOIN public.playstations p ON p.playstationid = s.playstationid
+        LEFT JOIN LATERAL (
+          SELECT
+            SUM(x.amount * x.quantity) AS addonsamount,
+            jsonb_agg(jsonb_build_object(
+              'BillingAddonID', x.billingaddonid,
+              'AddonID', x.addonid,
+              'AddonName', x.addonname,
+              'Amount', x.amount,
+              'Quantity', x.quantity
+            ) ORDER BY x.billingaddonid) AS addons
+          FROM public.addons_billing x
+          WHERE x.billingid = b.billingid
+        ) ab ON TRUE
         WHERE b.isdeleted = FALSE AND s.endtime >= (p_args->>'fromDate')::date
           AND s.endtime < ((p_args->>'toDate')::date + interval '1 day')
       ) q;
@@ -223,18 +425,33 @@ END IF;
     WHEN 'get_billing_history' THEN
       SELECT COALESCE(jsonb_agg(to_jsonb(q) ORDER BY q."BillingID" DESC), '[]'::jsonb)
       INTO v_result FROM (
-        SELECT billingid AS "BillingID", sessionid AS "SessionID", playersnumber AS "PlayersNumber",
-          durationminutes AS "DurationMinutes", grossamount AS "GrossAmount",
-          discountpercent AS "DiscountPercent", discountamount AS "DiscountAmount",
-          totalamount AS "TotalAmount", perpersonamount AS "PerPersonAmount",
-          createdat AS "CreatedAt", isdeleted AS "IsDeleted", replacesbillingid AS "ReplacesBillingID",
-          editreason AS "EditReason"
-        FROM public.billing WHERE sessionid = (p_args->>'SessionID')::bigint
+        SELECT b.billingid AS "BillingID", b.sessionid AS "SessionID", b.playersnumber AS "PlayersNumber",
+          b.durationminutes AS "DurationMinutes", b.grossamount AS "GrossAmount",
+          b.discountpercent AS "DiscountPercent", b.discountamount AS "DiscountAmount",
+          b.totalamount AS "TotalAmount", b.perpersonamount AS "PerPersonAmount",
+          b.createdat AS "CreatedAt", b.isdeleted AS "IsDeleted",
+          b.replacesbillingid AS "ReplacesBillingID", b.editreason AS "EditReason",
+          COALESCE((
+            SELECT SUM(ab.amount * ab.quantity)
+            FROM public.addons_billing ab WHERE ab.billingid = b.billingid
+          ), 0) AS "AddonsAmount",
+          COALESCE((
+            SELECT jsonb_agg(jsonb_build_object(
+              'BillingAddonID', ab.billingaddonid,
+              'AddonID', ab.addonid,
+              'AddonName', ab.addonname,
+              'Amount', ab.amount,
+              'Quantity', ab.quantity
+            ) ORDER BY ab.billingaddonid)
+            FROM public.addons_billing ab WHERE ab.billingid = b.billingid
+          ), '[]'::jsonb) AS "Addons"
+        FROM public.billing b WHERE b.sessionid = (p_args->>'SessionID')::bigint
       ) q;
       RETURN v_result;
 
     WHEN 'edit_billing' THEN
       v_billing_id := (p_args->>'BillingID')::bigint;
+      v_old_billing_id := v_billing_id;
       SELECT * INTO v_old FROM public.billing WHERE billingid = v_billing_id AND isdeleted = FALSE FOR UPDATE;
       IF NOT FOUND THEN RAISE EXCEPTION 'This billing entry is no longer current. Refresh the ledger.'; END IF;
       UPDATE public.billing SET isdeleted = TRUE WHERE billingid = v_billing_id;
@@ -245,8 +462,12 @@ END IF;
         (p_args->>'DurationMinutes')::integer, (p_args->>'GrossAmount')::numeric,
         (p_args->>'DiscountPercent')::numeric, (p_args->>'DiscountAmount')::numeric,
         (p_args->>'TotalAmount')::numeric, (p_args->>'PerPersonAmount')::numeric,
-        v_billing_id, left(COALESCE(p_args->>'EditReason', ''), 500))
+        v_old_billing_id, left(COALESCE(p_args->>'EditReason', ''), 500))
       RETURNING billingid INTO v_billing_id;
+      INSERT INTO public.addons_billing(billingid, addonid, addonname, amount, quantity)
+      SELECT v_billing_id, addonid, addonname, amount, quantity
+      FROM public.addons_billing
+      WHERE billingid = v_old_billing_id;
       RETURN jsonb_build_object('BillingID', v_billing_id);
 
     WHEN 'delete_billing' THEN
@@ -263,7 +484,7 @@ END IF;
       RETURN jsonb_build_object('success', true);
 
     WHEN 'reset_all' THEN
-      TRUNCATE TABLE public.billing, public.sessions, public.playstationrates, public.playstations RESTART IDENTITY CASCADE;
+      TRUNCATE TABLE public.addons_billing, public.addons_session, public.addons, public.billing, public.sessions, public.playstationrates, public.playstations RESTART IDENTITY CASCADE;
       RETURN jsonb_build_object('success', true);
 
     ELSE
@@ -276,5 +497,16 @@ REVOKE ALL ON FUNCTION public.grindx_execute(text, jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.grindx_execute(text, jsonb) FROM anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.grindx_execute(text, jsonb) TO service_role;
 
--- Do not expose customer/business data through the public or authenticated Data API roles.
-REVOKE ALL ON TABLE public.playstations, public.playstationrates, public.sessions, public.billing FROM anon, authenticated;
+-- Do not expose customer/business data or account records through the public or
+-- authenticated Data API roles. The API uses the server-only service key, which
+-- bypasses RLS.
+REVOKE ALL ON TABLE public.playstations, public.playstationrates, public.sessions, public.billing, public.addons, public.addons_session, public.addons_billing, public.app_users, public.vw_dailybilling FROM PUBLIC, anon, authenticated;
+
+ALTER TABLE public.playstations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.playstationrates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.billing ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.addons ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.addons_session ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.addons_billing ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.app_users ENABLE ROW LEVEL SECURITY;

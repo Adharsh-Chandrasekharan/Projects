@@ -6,6 +6,20 @@ export interface ConsoleRate {
   HalfHourAmount: number;
 }
 
+export interface Addon {
+  AddonID: number;
+  AddonName: string;
+  Amount: number;
+}
+
+export interface SessionAddon {
+  SessionAddonID: number;
+  AddonID: number;
+  AddonName: string;
+  Amount: number;
+  Quantity: number;
+}
+
 export interface Playstation {
   PlayStationID: number;
   PlayStationName: string;
@@ -21,6 +35,8 @@ export interface Playstation {
   ActiveDiscountAmount?: number | null;
   ActiveTotalAmount?: number | null;
   ActivePerPersonAmount?: number | null;
+  ActiveAddonsAmount?: number | null;
+  ActiveAddons?: SessionAddon[];
 }
 
 export interface SessionRecord {

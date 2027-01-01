@@ -5,7 +5,10 @@ const config: CapacitorConfig = {
   appName: 'GRINDxGAMING Manager',
   webDir: 'dist',
   android: {
-    allowMixedContent: false,
+    allowMixedContent: true,
+  },
+  server: {
+    cleartext: true,
   },
 };
 

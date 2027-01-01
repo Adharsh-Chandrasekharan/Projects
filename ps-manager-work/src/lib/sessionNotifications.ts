@@ -1,4 +1,3 @@
-
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { Playstation } from '../types';
@@ -25,6 +24,7 @@ interface SessionAlertPlugin {
 }
 
 const SessionAlert = registerPlugin<SessionAlertPlugin>('SessionAlert');
+let permissionRequest: Promise<boolean> | null = null;
 
 export function getSessionExpiry(item: Playstation): number {
   if (!item.StartTime || item.ActiveDurationMinutes == null) {
@@ -49,28 +49,43 @@ export function getSessionNotificationId(item: Playstation): number {
 export async function ensureNotificationPermissions(): Promise<boolean> {
   if (Capacitor.getPlatform() !== 'android') return false;
 
-  let permission = await LocalNotifications.checkPermissions();
+  if (!permissionRequest) {
+    permissionRequest = (async () => {
+      let permission = await LocalNotifications.checkPermissions();
 
-  if (permission.display !== 'granted') {
-    permission = await LocalNotifications.requestPermissions();
+      if (permission.display !== 'granted') {
+        permission = await LocalNotifications.requestPermissions();
+      }
+
+      return permission.display === 'granted';
+    })().catch((error) => {
+      permissionRequest = null;
+      throw error;
+    });
   }
 
-  return permission.display === 'granted';
+  const granted = await permissionRequest;
+
+  if (!granted) {
+    permissionRequest = null;
+  }
+
+  return granted;
 }
 
 export async function scheduleSessionNotification(
   item: Playstation,
-): Promise<void> {
-  if (Capacitor.getPlatform() !== 'android') return;
+): Promise<boolean> {
+  if (Capacitor.getPlatform() !== 'android') return true;
 
   const expiry = getSessionExpiry(item);
-  if (!Number.isFinite(expiry)) return;
+  if (!Number.isFinite(expiry)) return false;
 
   const permitted = await ensureNotificationPermissions();
 
   if (!permitted) {
     console.warn('[Session Notification] Permission not granted.');
-    return;
+    return false;
   }
 
   const id = getSessionNotificationId(item);
@@ -84,6 +99,8 @@ export async function scheduleSessionNotification(
     consoleName: item.PlayStationName,
     durationMinutes: Number(item.ActiveDurationMinutes || 0),
   });
+
+  return true;
 }
 
 export async function cancelSessionNotification(
@@ -108,27 +125,29 @@ export async function removeStaleSessionNotifications(
   const pending = await LocalNotifications.getPending();
 
   const stalePendingIds = pending.notifications
-    .map(notification => notification.id)
-    .filter(id =>
-      id >= NOTIFICATION_ID_BASE &&
-      id < NOTIFICATION_ID_LIMIT &&
-      !activeNotificationIds.has(id)
+    .map((notification) => notification.id)
+    .filter(
+      (id) =>
+        id >= NOTIFICATION_ID_BASE &&
+        id < NOTIFICATION_ID_LIMIT &&
+        !activeNotificationIds.has(id),
     );
 
   if (stalePendingIds.length) {
     await LocalNotifications.cancel({
-      notifications: stalePendingIds.map(id => ({ id })),
+      notifications: stalePendingIds.map((id) => ({ id })),
     });
   }
 
   const delivered = await LocalNotifications.getDeliveredNotifications();
 
   const staleDeliveredIds = delivered.notifications
-    .map(notification => notification.id)
-    .filter(id =>
-      id >= NOTIFICATION_ID_BASE &&
-      id < NOTIFICATION_ID_LIMIT &&
-      !activeNotificationIds.has(id)
+    .map((notification) => notification.id)
+    .filter(
+      (id) =>
+        id >= NOTIFICATION_ID_BASE &&
+        id < NOTIFICATION_ID_LIMIT &&
+        !activeNotificationIds.has(id),
     );
 
   if (staleDeliveredIds.length) {

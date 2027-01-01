@@ -1,38 +1,80 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { HiOutlineMenuAlt2 } from 'react-icons/hi';
 import { SESSION_DURATIONS } from '../../common/constants';
-import { ConsoleRate } from '../types';
+import { Addon, ConsoleRate } from '../types';
+import { useAddons } from '../hooks/useAddons';
 import { usePlaystations } from '../hooks/usePlaystations';
 import { calculateClientQuote, currency } from '../functions/rates';
-import { useMobileSidebar } from '../context/MobileSidebarContext';
-import ElapsedTimer from '../components/ElapsedTimer';
+import { getConsoleImage } from '../functions/consoleImages';
+import {
+  formatDurationLabel,
+  getSessionTiming,
+  parseTimestamp,
+} from '../functions/time';
+import RemainingTimer from '../components/RemainingTimer';
 import RateEditor from '../components/RateEditor';
 import RefreshButton from '../components/RefreshButton';
+import Spinner from '../components/Spinner';
 
 const labelClass = 'mb-1.5 block text-sm text-neutral-400';
-const fieldClass = 'w-full rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2.5 text-white outline-none focus:border-sky-500';
+const fieldClass =
+  'w-full rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2.5 text-base text-white outline-none focus:border-sky-500 sm:text-sm';
 
 const ConsolePage: React.FC = () => {
   const { id } = useParams();
   const consoleId = Number(id);
   const navigate = useNavigate();
-  const { open: openMenu } = useMobileSidebar();
-  const { playstations, hasLoaded, getAllPlaystations, reserveSession, endSession, addPlayers, extendTime, updateRates } = usePlaystations();
+  const {
+    playstations,
+    hasLoaded,
+    getAllPlaystations,
+    reserveSession,
+    modifySession,
+    addSessionAddon,
+    removeSessionAddon,
+    endSession,
+    updateRates,
+  } = usePlaystations();
+  const {
+    addons: availableAddons,
+    hasLoaded: addonsLoaded,
+    loading: addonsLoading,
+    getAddons,
+  } = useAddons();
+
+  const consoleData = playstations.find((item) => item.PlayStationID === consoleId);
+  const active = Boolean(consoleData && !consoleData.IsAvailable);
+  const activePlayers = Number(consoleData?.ActivePlayersNumber || 0);
+  const activeDuration = Number(consoleData?.ActiveDurationMinutes || 0);
+  const activeDiscount = Number(consoleData?.ActiveDiscountPercent || 0);
+  const activeAddons = consoleData?.ActiveAddons || [];
+  const activeAddonsAmount = Number(consoleData?.ActiveAddonsAmount || 0);
+  const activeBaseTotal = Number(consoleData?.ActiveTotalAmount || 0);
+  const activeGrandTotal =
+    Math.round((activeBaseTotal + activeAddonsAmount + Number.EPSILON) * 100) / 100;
+  const activeGrandPerPerson =
+    activePlayers > 0
+      ? Math.round((activeGrandTotal / activePlayers + Number.EPSILON) * 100) / 100
+      : 0;
+
   const [players, setPlayers] = useState(2);
   const [duration, setDuration] = useState(60);
   const [discount, setDiscount] = useState(0);
-  const [saving, setSaving] = useState(false);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const pendingRef = useRef<string | null>(null);
   const [editingRates, setEditingRates] = useState(false);
   const [draftRates, setDraftRates] = useState<ConsoleRate[]>([]);
+  const [draftPlayers, setDraftPlayers] = useState(1);
+  const [draftDuration, setDraftDuration] = useState(60);
   const initialFetchAttempted = useRef(false);
+  const addonsFetchAttempted = useRef(false);
   const [fetchFailed, setFetchFailed] = useState(false);
 
   useEffect(() => {
     if (!hasLoaded && !initialFetchAttempted.current) {
       initialFetchAttempted.current = true;
-  
+
       void getAllPlaystations().then((result) => {
         if (!result.success) {
           setFetchFailed(true);
@@ -41,19 +83,71 @@ const ConsolePage: React.FC = () => {
     }
   }, [hasLoaded, getAllPlaystations]);
 
-  const consoleData = playstations.find((item) => item.PlayStationID === consoleId);
-  const active = Boolean(consoleData && !consoleData.IsAvailable);
+  useEffect(() => {
+    if (!addonsLoaded && !addonsFetchAttempted.current) {
+      addonsFetchAttempted.current = true;
+      void getAddons().then((result) => {
+        if (!result.success) {
+          toast.error(result.message || 'Could not load add-ons.');
+        }
+      });
+    }
+  }, [addonsLoaded, getAddons]);
+
+  useEffect(() => {
+    const refreshAddons = () => {
+      void getAddons().then((result) => {
+        if (!result.success) {
+          toast.error(result.message || 'Could not refresh add-ons.');
+        }
+      });
+    };
+    window.addEventListener('app:refresh-addons', refreshAddons);
+    return () => window.removeEventListener('app:refresh-addons', refreshAddons);
+  }, [getAddons]);
+
+  useEffect(() => {
+    if (activePlayers >= 1) setDraftPlayers(activePlayers);
+    if (activeDuration >= 30) setDraftDuration(activeDuration);
+  }, [activePlayers, activeDuration]);
+
+  useEffect(() => {
+    setEditingRates(false);
+  }, [consoleId]);
+
   const selectedRate = useMemo(
     () => consoleData?.rates?.find((rate) => rate.PlayersNumber === players),
     [consoleData?.rates, players],
   );
-  const quote = selectedRate ? calculateClientQuote(selectedRate, duration, Math.min(100, Math.max(0, discount))) : null;
-  const missingRequiredRate = Boolean(selectedRate && (
-    (duration >= 60 && selectedRate.HourlyAmount <= 0) ||
-    (duration % 60 === 30 && selectedRate.HalfHourAmount <= 0)
-  ));
+  const quote = selectedRate
+    ? calculateClientQuote(selectedRate, duration, Math.min(100, Math.max(0, discount)))
+    : null;
+  const missingRequiredRate = Boolean(
+    selectedRate &&
+      ((duration >= 60 && selectedRate.HourlyAmount <= 0) ||
+        (duration % 60 === 30 && selectedRate.HalfHourAmount <= 0)),
+  );
 
-  const showError = (message?: string) => toast.error(message || 'Something went wrong. Please try again.');
+  const anyPending = pendingAction !== null;
+  const showError = (message?: string) =>
+    toast.error(message || 'Something went wrong. Please try again.');
+
+  const runAction = async <T,>(
+    action: string,
+    task: () => Promise<T>,
+  ): Promise<T | undefined> => {
+    if (pendingRef.current) return undefined;
+
+    pendingRef.current = action;
+    setPendingAction(action);
+
+    try {
+      return await task();
+    } finally {
+      pendingRef.current = null;
+      setPendingAction(null);
+    }
+  };
 
   const handleReserve = async () => {
     if (!consoleData || !selectedRate) return;
@@ -61,9 +155,12 @@ const ConsolePage: React.FC = () => {
       showError('Set the required rate for this player count and duration before reserving.');
       return;
     }
-    setSaving(true);
-    const result = await reserveSession(consoleData.PlayStationID, players, duration, discount);
-    setSaving(false);
+
+    const result = await runAction('reserve', () =>
+      reserveSession(consoleData.PlayStationID, players, duration, discount),
+    );
+
+    if (!result) return;
     if (!result.success) {
       showError(result.message);
       return;
@@ -71,40 +168,167 @@ const ConsolePage: React.FC = () => {
     toast.success(`${consoleData.PlayStationName} reserved successfully.`);
   };
 
-  const handleEnd = async () => {
-    if (!consoleData) return;
-    if (!window.confirm(`End the session on ${consoleData.PlayStationName}?`)) return;
-    setSaving(true);
-    const result = await endSession(consoleData.PlayStationID);
-    setSaving(false);
+  const handleAddAddon = async (addon: Addon) => {
+    if (!consoleData || !active) return;
+
+    const result = await runAction(`add-addon-${addon.AddonID}`, () =>
+      addSessionAddon(consoleData.PlayStationID, addon.AddonID),
+    );
+
+    if (!result) return;
     if (!result.success) {
       showError(result.message);
       return;
     }
-    toast.success('Session ended. Billing record saved to Supabase PostgreSQL.');
+    toast.success(`${addon.AddonName} added to the session.`);
   };
 
-  const handleAddPlayer = async () => {
-    if (!consoleData) return;
-    const current = Number(consoleData.ActivePlayersNumber || 0);
-    if (current >= 4) return;
-    const result = await addPlayers(consoleData.PlayStationID, 1);
-    if (!result.success) showError(result.message);
-    else toast.success('Player added and session amount recalculated.');
+  const handleRemoveAddon = async (sessionAddonId: number, addonName: string) => {
+    if (!consoleData || !active) return;
+
+    const result = await runAction(`remove-addon-${sessionAddonId}`, () =>
+      removeSessionAddon(consoleData.PlayStationID, sessionAddonId),
+    );
+
+    if (!result) return;
+    if (!result.success) {
+      showError(result.message);
+      return;
+    }
+    toast.success(`${addonName} removed from the session.`);
   };
 
-  const handleExtend = async (minutes: number) => {
+  const handleEnd = async () => {
     if (!consoleData) return;
-    const result = await extendTime(consoleData.PlayStationID, minutes);
-    if (!result.success) showError(result.message);
-    else toast.success('Session extended and amount recalculated.');
+    if (
+      !window.confirm(
+        `End the session on ${consoleData.PlayStationName}? Final amount: ${currency(activeGrandTotal)}.`,
+      )
+    ) {
+      return;
+    }
+
+    const result = await runAction('end', () =>
+      endSession(consoleData.PlayStationID),
+    );
+
+    if (!result) return;
+    if (!result.success) {
+      showError(result.message);
+      return;
+    }
+    const savedTotal = Number(
+      (result.data as { GrandTotalAmount?: number } | undefined)?.GrandTotalAmount ??
+        activeGrandTotal,
+    );
+    toast.success(`Session ended. Billing recorded: ${currency(savedTotal)}.`);
+  };
+
+  const applySessionChange = async (
+    action: string,
+    nextPlayers: number,
+    nextDuration: number,
+    successMessage: string,
+  ) => {
+    if (!consoleData) return;
+
+    const result = await runAction(action, () =>
+      modifySession(consoleData.PlayStationID, nextPlayers, nextDuration),
+    );
+
+    if (!result) return;
+    if (!result.success) {
+      showError(result.message);
+      return;
+    }
+    toast.success(successMessage);
+  };
+
+  const hasUsableRate = (playerCount: number, minutes: number) => {
+    const rate = consoleData?.rates?.find(
+      (item) => item.PlayersNumber === playerCount,
+    );
+    if (!rate) return false;
+    if (minutes >= 60 && Number(rate.HourlyAmount) <= 0) return false;
+    if (minutes % 60 === 30 && Number(rate.HalfHourAmount) <= 0) return false;
+    return true;
+  };
+
+  const handleSetPlayers = async (nextPlayers: number, action: string) => {
+    if (!consoleData || !active) return;
+    if (nextPlayers < 1 || nextPlayers > 4 || nextPlayers === activePlayers) return;
+    if (!hasUsableRate(nextPlayers, activeDuration)) {
+      showError(
+        `No usable rate is configured for ${nextPlayers} ${
+          nextPlayers === 1 ? 'player' : 'players'
+        }. Update the console rates in setup first.`,
+      );
+      return;
+    }
+
+    await applySessionChange(
+      action,
+      nextPlayers,
+      activeDuration,
+      nextPlayers > activePlayers
+        ? 'Player added and session amount recalculated.'
+        : 'Player removed and session amount recalculated.',
+    );
+  };
+
+  const handleSetDuration = async (nextDuration: number, action: string) => {
+    if (!consoleData || !active) return;
+    if (nextDuration < 30 || nextDuration % 30 !== 0 || nextDuration === activeDuration) return;
+    if (!hasUsableRate(activePlayers, nextDuration)) {
+      showError(
+        `No usable rate is configured for ${activePlayers} ${
+          activePlayers === 1 ? 'player' : 'players'
+        } at ${formatDurationLabel(nextDuration)}. Update the console rates in setup first.`,
+      );
+      return;
+    }
+
+    await applySessionChange(
+      action,
+      activePlayers,
+      nextDuration,
+      nextDuration > activeDuration
+        ? 'Session extended and amount recalculated.'
+        : 'Session time reduced and amount recalculated.',
+    );
+  };
+
+  const handleApplyBoth = async () => {
+    if (!consoleData || !active) return;
+    if (draftPlayers < 1 || draftPlayers > 4) {
+      showError('Player count must be between 1 and 4.');
+      return;
+    }
+    if (draftDuration < 30 || draftDuration % 30 !== 0) {
+      showError('Session duration must be a positive 30-minute increment.');
+      return;
+    }
+    if (draftPlayers === activePlayers && draftDuration === activeDuration) {
+      showError('Choose a different player count or duration.');
+      return;
+    }
+
+    await applySessionChange(
+      'modify',
+      draftPlayers,
+      draftDuration,
+      `Session updated to ${draftPlayers} ${draftPlayers === 1 ? 'player' : 'players'} for ${formatDurationLabel(draftDuration)}.`,
+    );
   };
 
   const handleSaveRates = async () => {
     if (!consoleData) return;
-    setSaving(true);
-    const result = await updateRates(consoleData.PlayStationID, draftRates);
-    setSaving(false);
+
+    const result = await runAction('save-rates', () =>
+      updateRates(consoleData.PlayStationID, draftRates),
+    );
+
+    if (!result) return;
     if (!result.success) {
       showError(result.message);
       return;
@@ -113,8 +337,48 @@ const ConsolePage: React.FC = () => {
     toast.success('Console rates updated.');
   };
 
+  const draftRate = consoleData?.rates?.find(
+    (rate) => rate.PlayersNumber === draftPlayers,
+  );
+  const draftQuote = draftRate
+    ? calculateClientQuote(draftRate, draftDuration, activeDiscount)
+    : null;
+  const draftRateMissing = Boolean(
+    !draftRate ||
+      (draftDuration >= 60 && draftRate.HourlyAmount <= 0) ||
+      (draftDuration % 60 === 30 && draftRate.HalfHourAmount <= 0),
+  );
+  const draftTiming = consoleData
+    ? getSessionTiming(consoleData.StartTime, draftDuration)
+    : null;
+  const draftEndLabel = draftTiming
+    ? new Date(draftTiming.endMs).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : '—';
+  const draftEnded = draftTiming ? draftTiming.endMs <= Date.now() : false;
+
+  const durationOptions = useMemo(() => {
+    const maxDuration = Math.max(
+      360,
+      Math.ceil(Math.max(activeDuration, 30) / 30) * 30 + 60,
+    );
+    return Array.from(
+      { length: Math.floor(maxDuration / 30) },
+      (_, index) => (index + 1) * 30,
+    );
+  }, [activeDuration]);
+
   if (!Number.isInteger(consoleId) || consoleId <= 0) {
-    return <div className="flex-1 p-8 text-white">Invalid console. <button onClick={() => navigate('/')} className="text-sky-400">Go home</button></div>;
+    return (
+      <div className="flex-1 p-8 text-white">
+        Invalid console.{' '}
+        <button type="button" onClick={() => navigate('/')} className="text-sky-400">
+          Go home
+        </button>
+      </div>
+    );
   }
 
   if (!consoleData && !hasLoaded && !fetchFailed) {
@@ -124,44 +388,76 @@ const ConsolePage: React.FC = () => {
       </main>
     );
   }
-  
+
   if (!consoleData) {
     return (
       <main className="flex min-h-full flex-1 items-center justify-center bg-black p-8 text-center text-white">
         <div>
           <p className="text-xl font-semibold">Console not found</p>
-          <p className="mt-2 text-sm text-neutral-500">It may have been removed or the database is not connected.</p>
-          <button onClick={() => navigate('/')} className="mt-5 rounded-lg bg-sky-700 px-4 py-2 text-sm font-semibold">Back to home</button>
+          <p className="mt-2 text-sm text-neutral-500">
+            It may have been removed or the database is not connected.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="mt-5 min-h-12 rounded-lg bg-sky-700 px-4 py-2 text-sm font-semibold"
+          >
+            Back to home
+          </button>
         </div>
       </main>
     );
   }
 
-  const activePlayers = Number(consoleData.ActivePlayersNumber || 0);
-  const activeDuration = Number(consoleData.ActiveDurationMinutes || 0);
+  const startTimeLabel = (() => {
+    const parsed = parseTimestamp(consoleData.StartTime);
+    return Number.isFinite(parsed)
+      ? new Date(parsed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : '—';
+  })();
+  const activeTiming = getSessionTiming(consoleData.StartTime, activeDuration);
+  const endTimeLabel = activeTiming
+    ? new Date(activeTiming.endMs).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : '—';
 
   return (
     <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-black p-2 text-white sm:p-3 sm:pr-4">
-      <div className="mx-auto max-w-5xl">
-        <div className="mb-5 flex items-center justify-between gap-3 rounded-2xl border border-neutral-800 bg-neutral-950 px-3 py-3 sm:gap-4 sm:px-5 sm:py-4">
-          <div className="flex min-w-0 items-start gap-2">
-            <button
-              type="button"
-              aria-label="Open menu"
-              onClick={openMenu}
-              className="mt-0.5 flex shrink-0 items-center justify-center rounded-full bg-neutral-800 p-2 text-white transition hover:bg-neutral-700 md:hidden"
-            >
-              <HiOutlineMenuAlt2 size={20} />
-            </button>
+      <div className="mx-auto max-w-5xl pb-4">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-neutral-800 bg-neutral-950 p-3 sm:mb-5 sm:p-4">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <img
+              src={getConsoleImage(consoleData.PlayStationType)}
+              alt={`${consoleData.PlayStationType} console`}
+              className="h-12 w-16 shrink-0 rounded-lg object-cover sm:h-14 sm:w-20"
+            />
             <div className="min-w-0">
-              <button onClick={() => navigate('/')} className="mb-2 text-xs text-neutral-500 transition hover:text-white">← Back to all consoles</button>
-              <h1 className="truncate text-xl font-bold sm:text-2xl">{consoleData.PlayStationName}</h1>
-              <p className="mt-1 text-xs text-neutral-500 sm:text-sm">{consoleData.PlayStationType} · Console #{consoleData.PlayStationID}</p>
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="mb-1 inline-flex min-h-6 items-center text-xs text-neutral-400 transition hover:text-white"
+              >
+                ← All consoles
+              </button>
+              <h1 className="truncate text-lg font-bold sm:text-2xl">
+                {consoleData.PlayStationName}
+              </h1>
+              <p className="mt-0.5 truncate text-xs text-neutral-500 sm:text-sm">
+                {consoleData.PlayStationType} · Console #{consoleData.PlayStationID}
+              </p>
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <RefreshButton />
-            <span className={`rounded-full px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider sm:px-3 sm:text-xs ${active ? 'bg-rose-500/15 text-rose-300' : 'bg-emerald-500/15 text-emerald-300'}`}>
+            <span
+              className={`rounded-full px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider sm:px-3 sm:text-xs ${
+                active
+                  ? 'bg-rose-500/15 text-rose-300'
+                  : 'bg-emerald-500/15 text-emerald-300'
+              }`}
+            >
               {active ? 'In session' : 'Available'}
             </span>
           </div>
@@ -169,119 +465,611 @@ const ConsolePage: React.FC = () => {
 
         {active ? (
           <div className="grid gap-4 lg:grid-cols-[1.15fr_.85fr]">
-            <section className="rounded-2xl border border-rose-900/60 bg-gradient-to-br from-rose-950/30 to-neutral-950 p-5">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-[.2em] text-neutral-400">Live session timer</p>
-                  <div className="mt-3"><ElapsedTimer startTime={consoleData.StartTime} /></div>
-                  <p className="mt-2 text-xs text-neutral-500">Hours : minutes : seconds</p>
+            <section className="rounded-2xl border border-rose-900/60 bg-gradient-to-br from-rose-950/30 to-neutral-950 p-4 sm:p-5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold uppercase tracking-[.2em] text-neutral-400">
+                    Elapsed time
+                  </p>
+                  <RemainingTimer
+                    startTime={consoleData.StartTime}
+                    durationMinutes={activeDuration}
+                    large
+                    className="mt-2"
+                  />
+                  <p className="mt-1 text-xs text-neutral-500">
+                    Booked {formatDurationLabel(activeDuration)} · Ends {endTimeLabel}
+                  </p>
                 </div>
-                <div className="rounded-xl bg-black/30 px-4 py-3 text-right">
+                <div className="shrink-0 rounded-xl bg-black/30 px-3 py-2.5 text-right sm:px-4 sm:py-3">
                   <p className="text-xs text-neutral-500">Players</p>
-                  <p className="mt-1 text-2xl font-bold">{activePlayers}<span className="text-sm text-neutral-500"> / 4</span></p>
+                  <p className="mt-1 text-2xl font-bold">
+                    {activePlayers}
+                    <span className="text-sm text-neutral-500"> / 4</span>
+                  </p>
                 </div>
               </div>
-              <div className="mt-7 grid grid-cols-2 gap-3">
-                <InfoTile label="Booked duration" value={`${Math.floor(activeDuration / 60)}h ${activeDuration % 60}m`} />
-                <InfoTile label="Start time" value={consoleData.StartTime ? new Date(consoleData.StartTime.replace(' ', 'T')).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'} />
+
+              <div className="mt-5 grid grid-cols-2 gap-2.5 sm:gap-3">
+                <InfoTile label="Booked duration" value={formatDurationLabel(activeDuration)} />
+                <InfoTile label="Start time" value={startTimeLabel} />
                 <InfoTile label="Subtotal" value={currency(Number(consoleData.ActiveGrossAmount || 0))} />
-                <InfoTile label={`Discount (${Number(consoleData.ActiveDiscountPercent || 0)}%)`} value={`−${currency(Number(consoleData.ActiveDiscountAmount || 0))}`} />
+                <InfoTile
+                  label={`Discount (${Number(consoleData.ActiveDiscountPercent || 0)}%)`}
+                  value={`−${currency(Number(consoleData.ActiveDiscountAmount || 0))}`}
+                />
+                <InfoTile label="Add-ons" value={currency(activeAddonsAmount)} />
               </div>
+
               <div className="mt-4 flex items-end justify-between rounded-xl border border-rose-900/50 bg-black/30 p-4">
                 <div>
                   <p className="text-sm text-neutral-400">Final session amount</p>
-                  <p className="mt-1 text-3xl font-bold text-white">{currency(Number(consoleData.ActiveTotalAmount || 0))}</p>
-                  <p className="mt-1 text-xs text-neutral-500">{currency(Number(consoleData.ActivePerPersonAmount || 0))} per person</p>
+                  <p className="mt-1 text-3xl font-bold text-white">
+                    {currency(activeGrandTotal)}
+                  </p>
+                  <p className="mt-1 text-xs text-neutral-500">
+                    {currency(activeBaseTotal)} PlayStation + {currency(activeAddonsAmount)} add-ons
+                  </p>
+                  <p className="mt-0.5 text-xs text-neutral-500">
+                    {currency(activeGrandPerPerson)} per person (including add-ons)
+                  </p>
                 </div>
                 <span className="text-xs text-neutral-500">INR</span>
               </div>
-              <button type="button" disabled={saving} onClick={handleEnd} className="mt-5 w-full rounded-xl bg-rose-600 py-3 font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50">END SESSION</button>
+
+              <button
+                type="button"
+                disabled={anyPending}
+                onClick={handleEnd}
+                className="mt-5 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-rose-600 py-3 font-semibold text-white transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {pendingAction === 'end' ? (
+                  <>
+                    <Spinner />
+                    Ending session…
+                  </>
+                ) : (
+                  'END SESSION'
+                )}
+              </button>
             </section>
 
             <section className="space-y-4">
-              <div className="rounded-2xl border border-neutral-800 bg-neutral-950 p-5">
+              <div className="rounded-2xl border border-neutral-800 bg-neutral-950 p-4 sm:p-5">
                 <h2 className="text-lg font-semibold">Manage session</h2>
-                <p className="mt-1 text-sm text-neutral-500">Adjust the player count or add more time. The saved quote is recalculated automatically.</p>
-                <button type="button" disabled={activePlayers >= 4} onClick={handleAddPlayer} className="mt-5 w-full rounded-lg border border-emerald-800 bg-emerald-950/40 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-900/50 disabled:cursor-not-allowed disabled:opacity-40">+ Add 1 player</button>
-                <div className="mt-5">
-                  <p className="mb-2 text-sm text-neutral-400">Extend time</p>
-                  <div className="grid grid-cols-2 gap-2">
-                    {[30, 60, 90, 120].map((minutes) => <button key={minutes} type="button" onClick={() => handleExtend(minutes)} className="rounded-lg border border-neutral-700 bg-neutral-900 py-2 text-sm text-neutral-200 hover:border-sky-600 hover:text-white">+{minutes < 60 ? `${minutes} min` : `${minutes / 60} hr${minutes > 60 ? 's' : ''}`}</button>)}
+                <p className="mt-1 text-sm text-neutral-500">
+                  Add or remove players, adjust the booked time, or change both together.
+                  The quote is recalculated automatically.
+                </p>
+
+                <p className="mt-4 text-xs font-semibold uppercase tracking-wider text-neutral-400">
+                  Players
+                </p>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={anyPending || activePlayers <= 1}
+                    onClick={() => void handleSetPlayers(activePlayers - 1, 'remove-player')}
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-rose-900 bg-rose-950/30 px-3 py-2.5 text-sm font-semibold text-rose-200 transition hover:bg-rose-900/40 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {pendingAction === 'remove-player' ? (
+                      <>
+                        <Spinner />
+                        Updating…
+                      </>
+                    ) : (
+                      '− Remove player'
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={anyPending || activePlayers >= 4}
+                    onClick={() => void handleSetPlayers(activePlayers + 1, 'add-player')}
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-emerald-800 bg-emerald-950/40 px-3 py-2.5 text-sm font-semibold text-emerald-300 transition hover:bg-emerald-900/50 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {pendingAction === 'add-player' ? (
+                      <>
+                        <Spinner />
+                        Updating…
+                      </>
+                    ) : (
+                      '+ Add player'
+                    )}
+                  </button>
+                </div>
+
+                <p className="mt-4 text-xs font-semibold uppercase tracking-wider text-neutral-400">
+                  Booked time
+                </p>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={anyPending || activeDuration <= 30}
+                    onClick={() => void handleSetDuration(activeDuration - 30, 'reduce-30')}
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-2.5 text-sm font-semibold text-neutral-200 transition hover:border-rose-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {pendingAction === 'reduce-30' ? (
+                      <>
+                        <Spinner />
+                        Updating…
+                      </>
+                    ) : (
+                      '− 30 min'
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={anyPending}
+                    onClick={() => void handleSetDuration(activeDuration + 30, 'extend-30')}
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-2.5 text-sm font-semibold text-neutral-200 transition hover:border-sky-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {pendingAction === 'extend-30' ? (
+                      <>
+                        <Spinner />
+                        Updating…
+                      </>
+                    ) : (
+                      '+ 30 min'
+                    )}
+                  </button>
+                </div>
+                <div className="mt-2 grid grid-cols-3 gap-2">
+                  {[
+                    { minutes: 60, label: '+ 1 hr' },
+                    { minutes: 90, label: '+ 1.5 hr' },
+                    { minutes: 120, label: '+ 2 hr' },
+                  ].map(({ minutes, label }) => (
+                    <button
+                      key={minutes}
+                      type="button"
+                      disabled={anyPending}
+                      onClick={() =>
+                        void handleSetDuration(activeDuration + minutes, `extend-${minutes}`)
+                      }
+                      className="inline-flex min-h-12 items-center justify-center gap-1.5 rounded-xl border border-neutral-700 bg-neutral-900 px-2 py-2.5 text-xs font-semibold text-neutral-200 transition hover:border-sky-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-40 sm:text-sm"
+                    >
+                      {pendingAction === `extend-${minutes}` ? (
+                        <>
+                          <Spinner className="h-3.5 w-3.5" />
+                          Wait…
+                        </>
+                      ) : (
+                        label
+                      )}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="mt-5 rounded-xl border border-neutral-800 bg-black/30 p-3 sm:p-4">
+                  <p className="text-sm font-semibold text-white">
+                    Adjust players and time together
+                  </p>
+                  <p className="mt-1 text-xs text-neutral-500">
+                    Set the new total values and apply both at once. The original start
+                    time is kept.
+                  </p>
+
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="mb-1.5 block text-xs text-neutral-400" htmlFor="modify-players">
+                        Players
+                      </label>
+                      <select
+                        id="modify-players"
+                        className={`${fieldClass} min-h-12`}
+                        value={draftPlayers}
+                        disabled={anyPending}
+                        onChange={(event) => setDraftPlayers(Number(event.target.value))}
+                      >
+                        {[1, 2, 3, 4].map((count) => (
+                          <option key={count} value={count}>
+                            {count}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1.5 block text-xs text-neutral-400" htmlFor="modify-duration">
+                        Booked time
+                      </label>
+                      <select
+                        id="modify-duration"
+                        className={`${fieldClass} min-h-12`}
+                        value={draftDuration}
+                        disabled={anyPending}
+                        onChange={(event) => setDraftDuration(Number(event.target.value))}
+                      >
+                        {durationOptions.map((minutes) => (
+                          <option key={minutes} value={minutes}>
+                            {formatDurationLabel(minutes)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
+
+                  {draftRateMissing ? (
+                    <p className="mt-3 rounded-lg bg-amber-950/40 p-2.5 text-xs text-amber-300">
+                      No usable rate is configured for {draftPlayers}{' '}
+                      {draftPlayers === 1 ? 'player' : 'players'}. Update the console
+                      rates before changing the session.
+                    </p>
+                  ) : (
+                    <div className="mt-3 space-y-1 rounded-lg bg-neutral-950/60 p-2.5 text-xs text-neutral-400">
+                      <p>
+                        Estimated new PlayStation total:{' '}
+                        <span className="font-semibold text-white">
+                          {currency(draftQuote?.totalAmount || 0)}
+                        </span>{' '}
+                        ({currency(draftQuote?.perPersonAmount || 0)} per person)
+                      </p>
+                      <p>
+                        Add-ons (unchanged):{' '}
+                        <span className="font-semibold text-white">
+                          {currency(activeAddonsAmount)}
+                        </span>
+                      </p>
+                      <p>
+                        Estimated combined total:{' '}
+                        <span className="font-semibold text-white">
+                          {currency(
+                            Math.round(
+                              ((draftQuote?.totalAmount || 0) + activeAddonsAmount + Number.EPSILON) *
+                                100,
+                            ) / 100,
+                          )}
+                        </span>
+                      </p>
+                      <p>
+                        New end time:{' '}
+                        <span className="font-semibold text-white">{draftEndLabel}</span>
+                      </p>
+                      {draftEnded && (
+                        <p className="text-amber-300">
+                          This end time is already in the past — the session will show as
+                          time up. End the session when the customer leaves.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={
+                      anyPending ||
+                      draftRateMissing ||
+                      (draftPlayers === activePlayers && draftDuration === activeDuration)
+                    }
+                    onClick={() => void handleApplyBoth()}
+                    className="mt-3 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-sky-700 py-2.5 text-sm font-semibold text-white transition hover:bg-sky-600 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {pendingAction === 'modify' ? (
+                      <>
+                        <Spinner />
+                        Updating session…
+                      </>
+                    ) : (
+                      'Apply changes'
+                    )}
+                  </button>
                 </div>
               </div>
-              <div className="rounded-2xl border border-neutral-800 bg-neutral-950 p-5">
-                <h2 className="text-sm font-semibold text-neutral-200">Current rate snapshot</h2>
-                <p className="mt-3 text-xs text-neutral-500">1 hour total: <span className="font-semibold text-white">{currency(Number((consoleData.rates || []).find((rate) => rate.PlayersNumber === activePlayers)?.HourlyAmount || 0))}</span></p>
-                <p className="mt-1 text-xs text-neutral-500">30 minutes total: <span className="font-semibold text-white">{currency(Number((consoleData.rates || []).find((rate) => rate.PlayersNumber === activePlayers)?.HalfHourAmount || 0))}</span></p>
+
+              <div className="rounded-2xl border border-neutral-800 bg-neutral-950 p-4 sm:p-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-semibold">Session add-ons</h2>
+                    <p className="mt-1 text-sm text-neutral-500">
+                      Tap an add-on to add one entry to this session.
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-lg bg-neutral-900 px-2.5 py-1.5 text-sm font-semibold text-emerald-300">
+                    {currency(activeAddonsAmount)}
+                  </span>
+                </div>
+
+                <div className="mt-4 rounded-xl border border-neutral-800 bg-black/30 p-3">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
+                    Added to this session
+                  </p>
+                  {activeAddons.length === 0 ? (
+                    <p className="mt-2 text-xs text-neutral-500">No add-ons added yet.</p>
+                  ) : (
+                    <ul className="mt-2 space-y-2">
+                      {activeAddons.map((item) => {
+                        const itemTotal = Number(item.Amount || 0) * Number(item.Quantity || 1);
+                        const isRemoving = pendingAction === `remove-addon-${item.SessionAddonID}`;
+                        return (
+                          <li
+                            key={item.SessionAddonID}
+                            className="flex items-center justify-between gap-2 rounded-lg bg-neutral-900/70 px-2.5 py-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-medium text-white">
+                                {item.AddonName}
+                                {Number(item.Quantity || 1) > 1 ? ` × ${item.Quantity}` : ''}
+                              </p>
+                              <p className="text-xs text-neutral-400">
+                                {currency(Number(item.Amount || 0))} each
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <span className="text-sm font-semibold text-emerald-300">
+                                {currency(itemTotal)}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={anyPending}
+                                onClick={() =>
+                                  void handleRemoveAddon(item.SessionAddonID, item.AddonName)
+                                }
+                                aria-label={`Remove ${item.AddonName} from session`}
+                                className="inline-flex min-h-10 items-center justify-center rounded-lg border border-red-900 px-2.5 py-1.5 text-xs font-semibold text-red-300 transition hover:bg-red-950 disabled:cursor-not-allowed disabled:opacity-40"
+                              >
+                                {isRemoving ? <Spinner className="h-3.5 w-3.5" /> : 'Remove'}
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+
+                <p className="mt-4 text-xs font-semibold uppercase tracking-wider text-neutral-400">
+                  Available add-ons
+                </p>
+                {addonsLoading && !addonsLoaded ? (
+                  <div className="mt-2 flex items-center gap-2 text-xs text-neutral-400">
+                    <Spinner className="h-4 w-4" />
+                    Loading add-ons…
+                  </div>
+                ) : availableAddons.length === 0 ? (
+                  <p className="mt-2 rounded-lg border border-dashed border-neutral-800 p-3 text-xs text-neutral-500">
+                    No add-ons configured yet. Open the Add-ons page to create items such as
+                    Chips.
+                  </p>
+                ) : (
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    {availableAddons.map((addon) => {
+                      const isAdding = pendingAction === `add-addon-${addon.AddonID}`;
+                      return (
+                        <button
+                          key={addon.AddonID}
+                          type="button"
+                          disabled={anyPending}
+                          onClick={() => void handleAddAddon(addon)}
+                          className="inline-flex min-h-12 items-center justify-between gap-2 rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-2.5 text-left text-sm font-semibold text-white transition hover:border-sky-600 hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {isAdding ? (
+                            <>
+                              <Spinner className="h-4 w-4" />
+                              Adding…
+                            </>
+                          ) : (
+                            <>
+                              <span className="truncate">{addon.AddonName}</span>
+                              <span className="shrink-0 text-xs font-medium text-emerald-300">
+                                + {currency(addon.Amount)}
+                              </span>
+                            </>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <p className="mt-3 text-xs text-neutral-600">
+                  Add-on prices are saved on the session when added. Later changes to the
+                  Add-ons setup do not change this session or its billing.
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-neutral-800 bg-neutral-950 p-4 sm:p-5">
+                <h2 className="text-sm font-semibold text-neutral-200">
+                  Current rate snapshot
+                </h2>
+                <p className="mt-3 text-xs text-neutral-500">
+                  1 hour total:{' '}
+                  <span className="font-semibold text-white">
+                    {currency(
+                      Number(
+                        (consoleData.rates || []).find(
+                          (rate) => rate.PlayersNumber === activePlayers,
+                        )?.HourlyAmount || 0,
+                      ),
+                    )}
+                  </span>
+                </p>
+                <p className="mt-1 text-xs text-neutral-500">
+                  30 minutes total:{' '}
+                  <span className="font-semibold text-white">
+                    {currency(
+                      Number(
+                        (consoleData.rates || []).find(
+                          (rate) => rate.PlayersNumber === activePlayers,
+                        )?.HalfHourAmount || 0,
+                      ),
+                    )}
+                  </span>
+                </p>
               </div>
             </section>
           </div>
         ) : (
           <div className="grid gap-4 lg:grid-cols-[1.1fr_.9fr]">
-            <section className="rounded-2xl border border-neutral-800 bg-neutral-950 p-5">
+            <section className="rounded-2xl border border-neutral-800 bg-neutral-950 p-4 sm:p-5">
               <div className="mb-5">
                 <h2 className="text-xl font-semibold">Reserve console</h2>
-                <p className="mt-1 text-sm text-neutral-500">Choose the player count and booking duration. Rates are taken from this console's setup.</p>
+                <p className="mt-1 text-sm text-neutral-500">
+                  Choose the player count and booking duration. Rates are taken from this
+                  console&apos;s setup.
+                </p>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className={labelClass}>Number of players</label>
-                  <select className={fieldClass} value={players} onChange={(event) => setPlayers(Number(event.target.value))}>
-                    {[1, 2, 3, 4].map((count) => <option key={count} value={count}>{count} {count === 1 ? 'player' : 'players'}</option>)}
+                  <label className={labelClass} htmlFor="reserve-players">
+                    Number of players
+                  </label>
+                  <select
+                    id="reserve-players"
+                    className={`${fieldClass} min-h-12`}
+                    value={players}
+                    onChange={(event) => setPlayers(Number(event.target.value))}
+                  >
+                    {[1, 2, 3, 4].map((count) => (
+                      <option key={count} value={count}>
+                        {count} {count === 1 ? 'player' : 'players'}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div>
-                  <label className={labelClass}>Session duration</label>
-                  <select className={fieldClass} value={duration} onChange={(event) => setDuration(Number(event.target.value))}>
-                    {SESSION_DURATIONS.map((item) => <option key={item.minutes} value={item.minutes}>{item.label}</option>)}
+                  <label className={labelClass} htmlFor="reserve-duration">
+                    Session duration
+                  </label>
+                  <select
+                    id="reserve-duration"
+                    className={`${fieldClass} min-h-12`}
+                    value={duration}
+                    onChange={(event) => setDuration(Number(event.target.value))}
+                  >
+                    {SESSION_DURATIONS.map((item) => (
+                      <option key={item.minutes} value={item.minutes}>
+                        {item.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
               <div className="mt-5">
-                <label className={labelClass}>Discount (%)</label>
+                <label className={labelClass} htmlFor="reserve-discount">
+                  Discount (%)
+                </label>
                 <div className="relative">
-                  <input className={`${fieldClass} pr-10`} type="number" min="0" max="100" step="1" value={discount} onChange={(event) => setDiscount(Math.min(100, Math.max(0, Number(event.target.value))))} />
-                  <span className="absolute right-3 top-2.5 text-neutral-500">%</span>
+                  <input
+                    id="reserve-discount"
+                    className={`${fieldClass} min-h-12 pr-10`}
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={discount}
+                    onChange={(event) =>
+                      setDiscount(
+                        Math.min(100, Math.max(0, Number(event.target.value) || 0)),
+                      )
+                    }
+                  />
+                  <span className="absolute right-3 top-3 text-neutral-500">%</span>
                 </div>
-                <p className="mt-1 text-xs text-neutral-600">Enter 0 for no discount. Maximum discount is 100%.</p>
+                <p className="mt-1 text-xs text-neutral-600">
+                  Enter 0 for no discount. Maximum discount is 100%.
+                </p>
               </div>
-              <button type="button" disabled={saving || !quote || missingRequiredRate} onClick={handleReserve} className="mt-6 w-full rounded-xl bg-gradient-to-r from-sky-700 to-fuchsia-700 py-3 font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40">{saving ? 'Reserving…' : 'RESERVE CONSOLE'}</button>
+              <button
+                type="button"
+                disabled={anyPending || !quote || missingRequiredRate}
+                onClick={handleReserve}
+                className="mt-6 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-700 to-fuchsia-700 py-3 font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {pendingAction === 'reserve' ? (
+                  <>
+                    <Spinner />
+                    Reserving…
+                  </>
+                ) : (
+                  'RESERVE CONSOLE'
+                )}
+              </button>
             </section>
 
-            <section className="rounded-2xl border border-neutral-800 bg-neutral-950 p-5">
+            <section className="rounded-2xl border border-neutral-800 bg-neutral-950 p-4 sm:p-5">
               <h2 className="text-lg font-semibold">Price estimate</h2>
-              <p className="mt-1 text-xs text-neutral-500">{players} {players === 1 ? 'player' : 'players'} · {SESSION_DURATIONS.find((item) => item.minutes === duration)?.label}</p>
+              <p className="mt-1 text-xs text-neutral-500">
+                {players} {players === 1 ? 'player' : 'players'} ·{' '}
+                {SESSION_DURATIONS.find((item) => item.minutes === duration)?.label}
+              </p>
               {selectedRate ? (
                 <>
                   <div className="mt-5 grid grid-cols-2 gap-3">
                     <InfoTile label="1 hour rate" value={currency(selectedRate.HourlyAmount)} />
-                    <InfoTile label="30 minute rate" value={currency(selectedRate.HalfHourAmount)} />
+                    <InfoTile
+                      label="30 minute rate"
+                      value={currency(selectedRate.HalfHourAmount)}
+                    />
                   </div>
                   <div className="mt-5 space-y-3 border-t border-neutral-800 pt-4 text-sm">
                     <PriceRow label="Subtotal" value={currency(quote?.grossAmount || 0)} />
-                    <PriceRow label={`Discount (${discount || 0}%)`} value={`−${currency(quote?.discountAmount || 0)}`} accent="text-emerald-300" />
+                    <PriceRow
+                      label={`Discount (${discount || 0}%)`}
+                      value={`−${currency(quote?.discountAmount || 0)}`}
+                      accent="text-emerald-300"
+                    />
                     <div className="border-t border-neutral-800 pt-3">
-                      <PriceRow label="Total amount" value={currency(quote?.totalAmount || 0)} strong />
+                      <PriceRow
+                        label="Total amount"
+                        value={currency(quote?.totalAmount || 0)}
+                        strong
+                      />
                     </div>
                   </div>
-                  <p className="mt-4 text-right text-xs text-neutral-500">{currency(quote?.perPersonAmount || 0)} per person</p>
-                  {missingRequiredRate && <p className="mt-4 rounded-lg bg-amber-950/40 p-3 text-xs text-amber-300">A required rate is missing for this duration. Edit the rates below before reserving.</p>}
+                  <p className="mt-4 text-right text-xs text-neutral-500">
+                    {currency(quote?.perPersonAmount || 0)} per person
+                  </p>
+                  {missingRequiredRate && (
+                    <p className="mt-4 rounded-lg bg-amber-950/40 p-3 text-xs text-amber-300">
+                      A required rate is missing for this duration. Edit the rates below
+                      before reserving.
+                    </p>
+                  )}
                 </>
-              ) : <p className="mt-4 text-sm text-neutral-500">No rate exists for this player count. Update the console rates below.</p>}
+              ) : (
+                <p className="mt-4 text-sm text-neutral-500">
+                  No rate exists for this player count. Update the console rates below.
+                </p>
+              )}
 
               <div className="mt-7 border-t border-neutral-800 pt-4">
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <p className="text-sm font-semibold">Console pricing</p>
-                    <p className="mt-1 text-xs text-neutral-500">Set the 1-hour and 30-minute total for each group size.</p>
+                    <p className="mt-1 text-xs text-neutral-500">
+                      Set the 1-hour and 30-minute total for each group size.
+                    </p>
                   </div>
-                  <button type="button" onClick={() => { if (!editingRates) setDraftRates(consoleData.rates.map((rate) => ({ ...rate }))); setEditingRates((value) => !value); }} className="shrink-0 rounded-lg border border-neutral-700 px-3 py-2 text-xs font-semibold text-neutral-200 hover:border-sky-600">{editingRates ? 'Cancel' : 'Edit rates'}</button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!editingRates) {
+                        setDraftRates(consoleData.rates.map((rate) => ({ ...rate })));
+                      }
+                      setEditingRates((value) => !value);
+                    }}
+                    className="min-h-11 shrink-0 rounded-lg border border-neutral-700 px-3 py-2 text-xs font-semibold text-neutral-200 hover:border-sky-600"
+                  >
+                    {editingRates ? 'Cancel' : 'Edit rates'}
+                  </button>
                 </div>
                 {editingRates && (
                   <div className="mt-4 space-y-3">
                     <RateEditor rates={draftRates} onChange={setDraftRates} />
-                    <button type="button" disabled={saving} onClick={handleSaveRates} className="w-full rounded-lg bg-sky-700 py-2.5 text-sm font-semibold hover:bg-sky-600 disabled:opacity-50">{saving ? 'Saving…' : 'Save rates'}</button>
+                    <button
+                      type="button"
+                      disabled={anyPending}
+                      onClick={handleSaveRates}
+                      className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-sky-700 py-2.5 text-sm font-semibold hover:bg-sky-600 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {pendingAction === 'save-rates' ? (
+                        <>
+                          <Spinner />
+                          Saving…
+                        </>
+                      ) : (
+                        'Save rates'
+                      )}
+                    </button>
                   </div>
                 )}
               </div>
@@ -294,16 +1082,25 @@ const ConsolePage: React.FC = () => {
 };
 
 const InfoTile: React.FC<{ label: string; value: string }> = ({ label, value }) => (
-  <div className="rounded-xl border border-neutral-800 bg-black/20 px-4 py-3">
+  <div className="rounded-xl border border-neutral-800 bg-black/20 px-3 py-2.5 sm:px-4 sm:py-3">
     <p className="text-xs text-neutral-500">{label}</p>
     <p className="mt-1 font-semibold text-white">{value}</p>
   </div>
 );
 
-const PriceRow: React.FC<{ label: string; value: string; accent?: string; strong?: boolean }> = ({ label, value, accent = 'text-white', strong = false }) => (
+const PriceRow: React.FC<{
+  label: string;
+  value: string;
+  accent?: string;
+  strong?: boolean;
+}> = ({ label, value, accent = 'text-white', strong = false }) => (
   <div className="flex items-center justify-between gap-4">
-    <span className={strong ? 'font-semibold text-white' : 'text-neutral-400'}>{label}</span>
-    <span className={`${strong ? 'text-xl font-bold' : 'font-medium'} ${accent}`}>{value}</span>
+    <span className={strong ? 'font-semibold text-white' : 'text-neutral-400'}>
+      {label}
+    </span>
+    <span className={`${strong ? 'text-xl font-bold' : 'font-medium'} ${accent}`}>
+      {value}
+    </span>
   </div>
 );
 

@@ -12,6 +12,11 @@ export interface ConsoleInput {
   rates: ConsoleRate[];
 }
 
+export interface AddonInput {
+  AddonName: string;
+  Amount: number;
+}
+
 export interface Quote {
   GrossAmount: number;
   DiscountPercent: number;
@@ -120,6 +125,18 @@ export class PostgresDatabase {
     return data;
   }
 
+  async updateAppUserPassword(userId: string, passwordHash: string): Promise<void> {
+    const { data, error } = await this.getClient()
+      .from('app_users')
+      .update({ password_hash: passwordHash })
+      .eq('id', userId)
+      .eq('is_active', true)
+      .select('id')
+      .single();
+
+    if (error || !data) throw new Error(error?.message || 'Could not update password.');
+  }
+
   async connect(): Promise<void> {
     await this.rpc('health');
   }
@@ -171,6 +188,53 @@ export class PostgresDatabase {
     await this.rpc('extend_time', { PlayStationID: playStationId, additionalMinutes });
   }
 
+  async modifySession(playStationId: number, playersNumber: number, durationMinutes: number): Promise<any> {
+    if (!Number.isInteger(playStationId) || playStationId <= 0) throw new Error('Choose a valid console.');
+    this.validatePlayers(playersNumber);
+    calculateQuote({ PlayersNumber: playersNumber, HourlyAmount: 0, HalfHourAmount: 0 }, durationMinutes, 0);
+    return this.rpc('modify_session', {
+      PlayStationID: playStationId,
+      PlayersNumber: playersNumber,
+      DurationMinutes: durationMinutes,
+    });
+  }
+
+  async getAddons(): Promise<any[]> {
+    return (await this.rpc<any[]>('get_addons')) || [];
+  }
+
+  async addAddon(input: AddonInput): Promise<number> {
+    const normalized = this.validateAddonInput(input);
+    const result = await this.rpc<{ id: number }>('add_addon', normalized as any);
+    return Number(result.id);
+  }
+
+  async updateAddon(addonId: number, input: AddonInput): Promise<void> {
+    if (!Number.isInteger(addonId) || addonId <= 0) throw new Error('Choose a valid add-on.');
+    const normalized = this.validateAddonInput(input);
+    await this.rpc('update_addon', { AddonID: addonId, ...normalized });
+  }
+
+  async deleteAddon(addonId: number): Promise<void> {
+    if (!Number.isInteger(addonId) || addonId <= 0) throw new Error('Choose a valid add-on.');
+    await this.rpc('delete_addon', { AddonID: addonId });
+  }
+
+  async addSessionAddon(playStationId: number, addonId: number): Promise<any> {
+    if (!Number.isInteger(playStationId) || playStationId <= 0) throw new Error('Choose a valid console.');
+    if (!Number.isInteger(addonId) || addonId <= 0) throw new Error('Choose a valid add-on.');
+    return this.rpc('add_session_addon', { PlayStationID: playStationId, AddonID: addonId });
+  }
+
+  async removeSessionAddon(playStationId: number, sessionAddonId: number): Promise<void> {
+    if (!Number.isInteger(playStationId) || playStationId <= 0) throw new Error('Choose a valid console.');
+    if (!Number.isInteger(sessionAddonId) || sessionAddonId <= 0) throw new Error('Choose a valid session add-on.');
+    await this.rpc('remove_session_addon', {
+      PlayStationID: playStationId,
+      SessionAddonID: sessionAddonId,
+    });
+  }
+
   async endSession(playStationId: number): Promise<any> {
     return this.rpc('end_session', { PlayStationID: playStationId });
   }
@@ -186,11 +250,33 @@ export class PostgresDatabase {
   async editBilling(billingId: number, input: any): Promise<{ BillingID: number }> {
     const players = Number(input.PlayersNumber);
     const duration = Number(input.DurationMinutes);
-    const amounts = [input.GrossAmount, input.DiscountPercent, input.DiscountAmount, input.TotalAmount, input.PerPersonAmount].map(Number);
+    const grossAmount = Number(input.GrossAmount);
+    const discountPercent = Number(input.DiscountPercent);
+
     if (!Number.isInteger(players) || players < 1 || players > 4) throw new Error('Players must be between 1 and 4.');
     if (!Number.isInteger(duration) || duration < 1) throw new Error('Duration must be a positive number of minutes.');
-    if (amounts.some(v => !Number.isFinite(v) || v < 0) || amounts[1] > 100) throw new Error('Billing amounts or discount are invalid.');
-    return this.rpc('edit_billing', { BillingID: billingId, ...input });
+    if (![grossAmount, discountPercent].every(Number.isFinite) || grossAmount < 0 || discountPercent < 0 || discountPercent > 100) {
+      throw new Error('Billing amount or discount is invalid.');
+    }
+
+    // Derive the dependent amounts on the server so a tampered request cannot
+    // store a bill whose discount, total or per-person share is inconsistent.
+    const discountAmount = roundMoney(grossAmount * discountPercent / 100);
+    const totalAmount = roundMoney(grossAmount - discountAmount);
+    const perPersonAmount = roundMoney(totalAmount / players);
+    const editReason = typeof input.EditReason === 'string' ? input.EditReason : '';
+
+    return this.rpc('edit_billing', {
+      BillingID: billingId,
+      PlayersNumber: players,
+      DurationMinutes: duration,
+      GrossAmount: roundMoney(grossAmount),
+      DiscountPercent: roundMoney(discountPercent),
+      DiscountAmount: discountAmount,
+      TotalAmount: totalAmount,
+      PerPersonAmount: perPersonAmount,
+      EditReason: editReason,
+    });
   }
 
   async deleteBilling(billingId: number, reason = ''): Promise<void> {
@@ -209,6 +295,18 @@ export class PostgresDatabase {
     if (!input.PlayStationName || input.PlayStationName.length > 100) throw new Error('Enter a console name (maximum 100 characters).');
     if (!['PS3', 'PS4', 'PS5'].includes(input.PlayStationType)) throw new Error('Choose PS3, PS4 or PS5.');
     this.validateRates(input.rates);
+  }
+
+  private validateAddonInput(input: AddonInput): { AddonName: string; Amount: number } {
+    const addonName = String(input?.AddonName ?? '').trim();
+    const amount = Number(input?.Amount);
+    if (!addonName || addonName.length > 100) {
+      throw new Error('Enter an add-on name (maximum 100 characters).');
+    }
+    if (!Number.isFinite(amount) || amount < 0) {
+      throw new Error('Add-on amount must be zero or more.');
+    }
+    return { AddonName: addonName, Amount: roundMoney(amount) };
   }
 
   private validateRates(rates: ConsoleRate[]): void {

@@ -15,8 +15,6 @@ type ApiPayload = {
   [key: string]: any;
 };
 
-const TOKEN_LIFETIME_DEFAULT = 8 * 60 * 60 * 1000;
-
 export class Ipc {
   private token = '';
   private tokenExpiry = 0;
@@ -131,7 +129,7 @@ export class Ipc {
           code: 1,
           authenticated: true,
           role,
-          username: payload.user.username,
+          username: payload.user?.username,
         };
       }
 
@@ -167,7 +165,7 @@ export class Ipc {
         return {
           code: 1,
           role,
-          username: payload.user.username,
+          username: payload.user?.username,
         };
       }
 
@@ -185,6 +183,36 @@ export class Ipc {
             '/api/auth/verify-password',
             'POST',
             {
+              password: String(input.password || ''),
+            }
+          ),
+        };
+      }
+
+      // Change the signed-in account password
+      if (channel === IPC.ChangePassword) {
+        return {
+          code: 1,
+          msg: await this.apiRequest(
+            '/api/auth/change-password',
+            'POST',
+            {
+              currentPassword: String(input.currentPassword || ''),
+              newPassword: String(input.newPassword || ''),
+            }
+          ),
+        };
+      }
+
+      // Create a partner account (owner only, enforced by the API)
+      if (channel === IPC.CreateUser) {
+        return {
+          code: 1,
+          msg: await this.apiRequest(
+            '/api/admin/users',
+            'POST',
+            {
+              username: String(input.username || ''),
               password: String(input.password || ''),
             }
           ),
@@ -271,6 +299,75 @@ export class Ipc {
             '/api/sessions/extend',
             'POST',
             input
+          ),
+        };
+      }
+
+      if (channel === IPC.ModifySession) {
+        return {
+          code: 1,
+          msg: await this.apiRequest(
+            '/api/sessions/modify',
+            'POST',
+            input
+          ),
+        };
+      }
+
+      if (channel === IPC.AddSessionAddon) {
+        return {
+          code: 1,
+          msg: await this.apiRequest(
+            '/api/sessions/addons',
+            'POST',
+            input
+          ),
+        };
+      }
+
+      if (channel === IPC.RemoveSessionAddon) {
+        return {
+          code: 1,
+          msg: await this.apiRequest(
+            '/api/sessions/addons/remove',
+            'POST',
+            input
+          ),
+        };
+      }
+
+      // Add-ons setup
+      if (channel === IPC.GetAddons) {
+        return {
+          code: 1,
+          msg: await this.apiRequest('/api/addons'),
+        };
+      }
+
+      if (channel === IPC.AddAddon) {
+        return {
+          code: 1,
+          msg: await this.apiRequest('/api/addons', 'POST', input),
+        };
+      }
+
+      if (channel === IPC.UpdateAddon) {
+        return {
+          code: 1,
+          msg: await this.apiRequest(
+            `/api/addons/${Number(input.AddonID)}`,
+            'PUT',
+            input
+          ),
+        };
+      }
+
+      if (channel === IPC.DeleteAddon) {
+        return {
+          code: 1,
+          msg: await this.apiRequest(
+            `/api/addons/${Number(input.AddonID)}`,
+            'DELETE'
           ),
         };
       }
@@ -377,6 +474,8 @@ export class Ipc {
       IPC.Login,
       IPC.Logout,
       IPC.VerifyPassword,
+      IPC.CreateUser,
+      IPC.ChangePassword,
       IPC.getAllPlaystations,
       IPC.createPlaystation,
       IPC.getSession,
@@ -384,6 +483,13 @@ export class Ipc {
       IPC.End,
       IPC.AddPlayers,
       IPC.ExtendTime,
+      IPC.ModifySession,
+      IPC.AddSessionAddon,
+      IPC.RemoveSessionAddon,
+      IPC.GetAddons,
+      IPC.AddAddon,
+      IPC.UpdateAddon,
+      IPC.DeleteAddon,
       IPC.UpdateRates,
       IPC.Delete,
       IPC.GetLedger,

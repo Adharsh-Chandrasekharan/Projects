@@ -62,6 +62,55 @@ export const usePlaystations = () => {
     }
   }, [getAllPlaystations]);
 
+  const modifySession = useCallback(async (
+    PlayStationID: number,
+    PlayersNumber: number,
+    DurationMinutes: number,
+  ): Promise<ActionResult> => {
+    try {
+      const response = await window.ipcRenderer.invoke(IPC.ModifySession, {
+        PlayStationID, PlayersNumber, DurationMinutes,
+      });
+      if (response.code !== 1) return { success: false, message: response.msg || 'Could not update session.' };
+      await getAllPlaystations();
+      return { success: true, data: response.msg };
+    } catch (error) {
+      return { success: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }, [getAllPlaystations]);
+
+  const addSessionAddon = useCallback(async (
+    PlayStationID: number,
+    AddonID: number,
+  ): Promise<ActionResult> => {
+    try {
+      const response = await window.ipcRenderer.invoke(IPC.AddSessionAddon, {
+        PlayStationID, AddonID,
+      });
+      if (response.code !== 1) return { success: false, message: response.msg || 'Could not add add-on to session.' };
+      await getAllPlaystations();
+      return { success: true, data: response.msg };
+    } catch (error) {
+      return { success: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }, [getAllPlaystations]);
+
+  const removeSessionAddon = useCallback(async (
+    PlayStationID: number,
+    SessionAddonID: number,
+  ): Promise<ActionResult> => {
+    try {
+      const response = await window.ipcRenderer.invoke(IPC.RemoveSessionAddon, {
+        PlayStationID, SessionAddonID,
+      });
+      if (response.code !== 1) return { success: false, message: response.msg || 'Could not remove add-on from session.' };
+      await getAllPlaystations();
+      return { success: true };
+    } catch (error) {
+      return { success: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }, [getAllPlaystations]);
+
   const endSession = useCallback(async (PlayStationID: number): Promise<ActionResult> => {
     try {
       const response = await window.ipcRenderer.invoke(IPC.End, { PlayStationID });
@@ -106,5 +155,5 @@ export const usePlaystations = () => {
     }
   }, [getAllPlaystations]);
 
-  return { playstations, hasLoaded, getAllPlaystations, createPlaystation, reserveSession, endSession, addPlayers, extendTime, updateRates };
+  return { playstations, hasLoaded, getAllPlaystations, createPlaystation, reserveSession, modifySession, addSessionAddon, removeSessionAddon, endSession, addPlayers, extendTime, updateRates };
 };
