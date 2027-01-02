@@ -37,6 +37,11 @@ export interface Playstation {
   ActivePerPersonAmount?: number | null;
   ActiveAddonsAmount?: number | null;
   ActiveAddons?: SessionAddon[];
+  IsPaused?: boolean | null;
+  PausedAt?: string | null;
+  ResumedAt?: string | null;
+  RemainingSeconds?: number | null;
+  TotalPausedSeconds?: number | null;
 }
 
 export interface SessionRecord {
@@ -52,4 +57,10 @@ export interface SessionRecord {
   PerPersonAmount: number;
   HourlyRate: number;
   HalfHourRate: number;
+  IsPaused?: boolean | null;
+  PausedAt?: string | null;
+  ResumedAt?: string | null;
+  RemainingSeconds?: number | null;
+  TotalPausedSeconds?: number | null;
+  ActualPlayingSeconds?: number | null;
 }

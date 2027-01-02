@@ -9,8 +9,9 @@ import { calculateClientQuote, currency } from '../functions/rates';
 import { getConsoleImage } from '../functions/consoleImages';
 import {
   formatDurationLabel,
+  formatDurationSeconds,
+  formatTime12Hour,
   getSessionTiming,
-  parseTimestamp,
 } from '../functions/time';
 import RemainingTimer from '../components/RemainingTimer';
 import RateEditor from '../components/RateEditor';
@@ -34,6 +35,8 @@ const ConsolePage: React.FC = () => {
     modifySession,
     addSessionAddon,
     removeSessionAddon,
+    pauseSession,
+    resumeSession,
     endSession,
     updateRates,
   } = usePlaystations();
@@ -49,6 +52,12 @@ const ConsolePage: React.FC = () => {
   const activePlayers = Number(consoleData?.ActivePlayersNumber || 0);
   const activeDuration = Number(consoleData?.ActiveDurationMinutes || 0);
   const activeDiscount = Number(consoleData?.ActiveDiscountPercent || 0);
+  const isPaused = Boolean(consoleData?.IsPaused);
+  const totalPausedSeconds = Math.max(0, Number(consoleData?.TotalPausedSeconds) || 0);
+  const remainingSeconds =
+    consoleData?.RemainingSeconds == null
+      ? null
+      : Math.max(0, Number(consoleData.RemainingSeconds) || 0);
   const activeAddons = consoleData?.ActiveAddons || [];
   const activeAddonsAmount = Number(consoleData?.ActiveAddonsAmount || 0);
   const activeBaseTotal = Number(consoleData?.ActiveTotalAmount || 0);
@@ -72,6 +81,9 @@ const ConsolePage: React.FC = () => {
   const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'UPI' | 'Both'>('Cash');
   const [cashAmountInput, setCashAmountInput] = useState('');
   const [upiAmountInput, setUpiAmountInput] = useState('');
+  const [pauseModalOpen, setPauseModalOpen] = useState(false);
+  const [pauseReasonChoice, setPauseReasonChoice] = useState('');
+  const [pauseReasonOther, setPauseReasonOther] = useState('');
   const initialFetchAttempted = useRef(false);
   const addonsFetchAttempted = useRef(false);
   const [fetchFailed, setFetchFailed] = useState(false);
@@ -118,7 +130,12 @@ const ConsolePage: React.FC = () => {
 
   useEffect(() => {
     setEditingRates(false);
+    setPauseModalOpen(false);
   }, [consoleId]);
+
+  useEffect(() => {
+    if (!active || isPaused) setPauseModalOpen(false);
+  }, [active, isPaused]);
 
   const selectedRate = useMemo(
     () => consoleData?.rates?.find((rate) => rate.PlayersNumber === players),
@@ -219,6 +236,53 @@ const ConsolePage: React.FC = () => {
     setCashAmountInput(activeGrandTotal.toFixed(2));
     setUpiAmountInput('0.00');
     setEndModalOpen(true);
+  };
+
+  const openPauseModal = () => {
+    if (!consoleData || !active || isPaused) return;
+    setPauseReasonChoice('');
+    setPauseReasonOther('');
+    setPauseModalOpen(true);
+  };
+
+  const handlePause = async () => {
+    if (!consoleData || !active || isPaused) return;
+    const reason =
+      pauseReasonChoice === 'Other'
+        ? pauseReasonOther.trim()
+        : pauseReasonChoice.trim();
+
+    if (reason.length > 100) {
+      showError('Pause reason must be 100 characters or fewer.');
+      return;
+    }
+
+    const result = await runAction('pause', () =>
+      pauseSession(consoleData.PlayStationID, reason),
+    );
+
+    if (!result) return;
+    if (!result.success) {
+      showError(result.message);
+      return;
+    }
+    setPauseModalOpen(false);
+    toast.success('Session paused. The timer is frozen until resumed.');
+  };
+
+  const handleResume = async () => {
+    if (!consoleData || !active || !isPaused) return;
+
+    const result = await runAction('resume', () =>
+      resumeSession(consoleData.PlayStationID),
+    );
+
+    if (!result) return;
+    if (!result.success) {
+      showError(result.message);
+      return;
+    }
+    toast.success('Session resumed. The countdown has restarted.');
   };
 
   const selectPaymentMethod = (method: 'Cash' | 'UPI' | 'Both') => {
@@ -401,16 +465,22 @@ const ConsolePage: React.FC = () => {
       (draftDuration >= 60 && draftRate.HourlyAmount <= 0) ||
       (draftDuration % 60 === 30 && draftRate.HalfHourAmount <= 0),
   );
-  const draftTiming = consoleData
-    ? getSessionTiming(consoleData.StartTime, draftDuration)
+  const draftRemainingSeconds = isPaused
+    ? Math.max(0, (remainingSeconds ?? 0) + (draftDuration - activeDuration) * 60)
     : null;
-  const draftEndLabel = draftTiming
-    ? new Date(draftTiming.endMs).toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
+  const draftTiming = consoleData
+    ? getSessionTiming(consoleData.StartTime, draftDuration, {
+        isPaused,
+        remainingSeconds: draftRemainingSeconds,
+        totalPausedSeconds,
       })
-    : '—';
-  const draftEnded = draftTiming ? draftTiming.endMs <= Date.now() : false;
+    : null;
+  const draftEndLabel = isPaused
+    ? `${formatDurationSeconds(draftRemainingSeconds ?? 0)} remaining`
+    : draftTiming
+      ? formatTime12Hour(draftTiming.endMs)
+      : '—';
+  const draftEnded = !isPaused && draftTiming ? draftTiming.endMs <= Date.now() : false;
 
   const durationOptions = useMemo(() => {
     const maxDuration = Math.max(
@@ -462,19 +532,14 @@ const ConsolePage: React.FC = () => {
     );
   }
 
-  const startTimeLabel = (() => {
-    const parsed = parseTimestamp(consoleData.StartTime);
-    return Number.isFinite(parsed)
-      ? new Date(parsed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      : '—';
-  })();
-  const activeTiming = getSessionTiming(consoleData.StartTime, activeDuration);
-  const endTimeLabel = activeTiming
-    ? new Date(activeTiming.endMs).toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-      })
-    : '—';
+  const startTimeLabel = formatTime12Hour(consoleData.StartTime);
+  const activeTiming = getSessionTiming(consoleData.StartTime, activeDuration, {
+    isPaused,
+    remainingSeconds,
+    totalPausedSeconds,
+  });
+  const endTimeLabel = activeTiming ? formatTime12Hour(activeTiming.endMs) : '—';
+  const pausedAtLabel = formatTime12Hour(consoleData.PausedAt);
 
   return (
     <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-black p-2 text-white sm:p-3 sm:pr-4">
@@ -506,32 +571,45 @@ const ConsolePage: React.FC = () => {
             <RefreshButton />
             <span
               className={`rounded-full px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider sm:px-3 sm:text-xs ${
-                active
-                  ? 'bg-rose-500/15 text-rose-300'
-                  : 'bg-emerald-500/15 text-emerald-300'
+                active && isPaused
+                  ? 'bg-amber-500/20 text-amber-300'
+                  : active
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-neutral-700/70 text-neutral-200'
               }`}
             >
-              {active ? 'In session' : 'Available'}
+              {active ? (isPaused ? 'Paused' : 'Active') : 'Available'}
             </span>
           </div>
         </div>
 
         {active ? (
           <div className="grid gap-4 lg:grid-cols-[1.15fr_.85fr]">
-            <section className="rounded-2xl border border-rose-900/60 bg-gradient-to-br from-rose-950/30 to-neutral-950 p-4 sm:p-5">
+            <section className={`rounded-2xl border bg-gradient-to-br to-neutral-950 p-4 sm:p-5 ${
+              isPaused
+                ? 'border-amber-600/70 from-amber-950/30'
+                : 'border-emerald-900/50 from-emerald-950/25'
+            }`}>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold uppercase tracking-[.2em] text-neutral-400">
-                    Elapsed time
+                  <p className={`text-xs font-semibold uppercase tracking-[.2em] ${
+                    isPaused ? 'text-amber-300' : 'text-neutral-400'
+                  }`}>
+                    {isPaused ? 'Session paused' : 'Elapsed time'}
                   </p>
                   <RemainingTimer
                     startTime={consoleData.StartTime}
                     durationMinutes={activeDuration}
+                    isPaused={isPaused}
+                    remainingSeconds={remainingSeconds}
+                    totalPausedSeconds={totalPausedSeconds}
                     large
                     className="mt-2"
                   />
                   <p className="mt-1 text-xs text-neutral-500">
-                    Booked {formatDurationLabel(activeDuration)} · Ends {endTimeLabel}
+                    {isPaused
+                      ? `Booked ${formatDurationLabel(activeDuration)} · Paused at ${pausedAtLabel} · ${formatDurationSeconds(remainingSeconds ?? 0)} left`
+                      : `Booked ${formatDurationLabel(activeDuration)} · Ends ${endTimeLabel}`}
                   </p>
                 </div>
                 <div className="shrink-0 rounded-xl bg-black/30 px-3 py-2.5 text-right sm:px-4 sm:py-3">
@@ -543,6 +621,19 @@ const ConsolePage: React.FC = () => {
                 </div>
               </div>
 
+              {isPaused && (
+                <div className="mt-4 rounded-xl border border-amber-600/60 bg-amber-950/30 p-3 text-sm text-amber-100">
+                  <p className="font-semibold">PAUSED · Timer frozen</p>
+                  <p className="mt-1 text-xs text-amber-200/80">
+                    The countdown and expiry alerts are paused. Resume the session to
+                    continue from {formatDurationSeconds(remainingSeconds ?? 0)} remaining.
+                  </p>
+                  <p className="mt-1 text-xs text-amber-200/70">
+                    Paused since {pausedAtLabel} · Total paused {formatDurationSeconds(totalPausedSeconds)}
+                  </p>
+                </div>
+              )}
+
               <div className="mt-5 grid grid-cols-2 gap-2.5 sm:gap-3">
                 <InfoTile label="Booked duration" value={formatDurationLabel(activeDuration)} />
                 <InfoTile label="Start time" value={startTimeLabel} />
@@ -552,9 +643,12 @@ const ConsolePage: React.FC = () => {
                   value={`−${currency(Number(consoleData.ActiveDiscountAmount || 0))}`}
                 />
                 <InfoTile label="Add-ons" value={currency(activeAddonsAmount)} />
+                <InfoTile label="Total paused" value={formatDurationSeconds(totalPausedSeconds)} />
               </div>
 
-              <div className="mt-4 flex items-end justify-between rounded-xl border border-rose-900/50 bg-black/30 p-4">
+              <div className={`mt-4 flex items-end justify-between rounded-xl border bg-black/30 p-4 ${
+                isPaused ? 'border-amber-800/50' : 'border-emerald-900/50'
+              }`}>
                 <div>
                   <p className="text-sm text-neutral-400">Final session amount</p>
                   <p className="mt-1 text-3xl font-bold text-white">
@@ -570,14 +664,49 @@ const ConsolePage: React.FC = () => {
                 <span className="text-xs text-neutral-500">INR</span>
               </div>
 
-              <button
-                type="button"
-                disabled={anyPending}
-                onClick={openEndModal}
-                className="mt-5 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-rose-600 py-3 font-semibold text-white transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                END SESSION
-              </button>
+              <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {isPaused ? (
+                  <button
+                    type="button"
+                    disabled={anyPending}
+                    onClick={() => void handleResume()}
+                    className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {pendingAction === 'resume' ? (
+                      <>
+                        <Spinner />
+                        Resuming…
+                      </>
+                    ) : (
+                      'RESUME SESSION'
+                    )}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={anyPending}
+                    onClick={openPauseModal}
+                    className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-amber-600 bg-amber-950/40 px-4 py-3 font-semibold text-amber-200 transition hover:bg-amber-900/50 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {pendingAction === 'pause' ? (
+                      <>
+                        <Spinner />
+                        Pausing…
+                      </>
+                    ) : (
+                      'PAUSE SESSION'
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={anyPending}
+                  onClick={openEndModal}
+                  className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-rose-600 py-3 font-semibold text-white transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  END SESSION
+                </button>
+              </div>
             </section>
 
             <section className="space-y-4">
@@ -767,7 +896,7 @@ const ConsolePage: React.FC = () => {
                         </span>
                       </p>
                       <p>
-                        New end time:{' '}
+                        {isPaused ? 'New remaining time while paused:' : 'New end time:'}{' '}
                         <span className="font-semibold text-white">{draftEndLabel}</span>
                       </p>
                       {draftEnded && (
@@ -1145,6 +1274,13 @@ const ConsolePage: React.FC = () => {
                 <div><p className="text-xs text-neutral-500">Start</p><p className="font-semibold text-white">{startTimeLabel}</p></div>
               </div>
 
+              {isPaused && (
+                <p className="mt-3 rounded-lg border border-amber-700/60 bg-amber-950/30 p-2.5 text-xs text-amber-200">
+                  This session is paused. Ending now records the current pause in session
+                  history; paused time is excluded from actual playing time.
+                </p>
+              )}
+
               <div className="mt-4 space-y-2 border-t border-neutral-800 pt-3 text-sm">
                 <div className="flex items-center justify-between gap-3"><span className="text-neutral-400">PlayStation subtotal</span><span className="text-white">{currency(Number(consoleData.ActiveGrossAmount || 0))}</span></div>
                 <div className="flex items-center justify-between gap-3"><span className="text-neutral-400">Discount ({Number(consoleData.ActiveDiscountPercent || 0)}%)</span><span className="text-emerald-300">−{currency(Number(consoleData.ActiveDiscountAmount || 0))}</span></div>
@@ -1285,6 +1421,93 @@ const ConsolePage: React.FC = () => {
                   </>
                 ) : (
                   'Confirm & Complete Session'
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        title="Pause session"
+        description="The countdown and expiry alert will be frozen until the session is resumed."
+        isOpen={pauseModalOpen && !!consoleData && active && !isPaused}
+        onChange={(open) => {
+          if (!open && pendingAction === 'pause') return;
+          setPauseModalOpen(open);
+        }}
+      >
+        {consoleData && active && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-amber-700/60 bg-amber-950/25 p-3 text-sm text-amber-100">
+              <p className="font-semibold">Timer will freeze at the current remaining time.</p>
+              <p className="mt-1 text-xs text-amber-200/75">
+                Billing amounts, add-ons, and player count stay exactly as they are.
+              </p>
+            </div>
+
+            <div>
+              <p className="text-sm font-semibold text-white">Pause reason (optional)</p>
+              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {[
+                  { value: '', label: 'No reason' },
+                  { value: 'Customer Break', label: 'Customer Break' },
+                  { value: 'Technical Issue', label: 'Technical Issue' },
+                  { value: 'Other', label: 'Other' },
+                ].map((option) => (
+                  <button
+                    key={option.value || 'none'}
+                    type="button"
+                    disabled={pendingAction === 'pause'}
+                    onClick={() => setPauseReasonChoice(option.value)}
+                    className={`min-h-11 rounded-lg border px-2 py-2 text-xs font-semibold transition ${
+                      pauseReasonChoice === option.value
+                        ? 'border-amber-500 bg-amber-500/15 text-amber-200'
+                        : 'border-neutral-700 bg-neutral-900 text-neutral-300 hover:bg-neutral-800'
+                    } disabled:opacity-50`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {pauseReasonChoice === 'Other' && (
+              <label className="block text-xs text-neutral-400">
+                Describe the reason
+                <input
+                  value={pauseReasonOther}
+                  disabled={pendingAction === 'pause'}
+                  onChange={(event) => setPauseReasonOther(event.target.value)}
+                  maxLength={100}
+                  placeholder="Optional note (maximum 100 characters)"
+                  className={`mt-1 ${fieldClass}`}
+                />
+              </label>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={pendingAction === 'pause'}
+                onClick={() => setPauseModalOpen(false)}
+                className="min-h-12 rounded-xl border border-neutral-700 px-4 py-2.5 text-sm font-semibold text-neutral-200 hover:bg-neutral-800 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={pendingAction === 'pause'}
+                onClick={() => void handlePause()}
+                className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-black transition hover:bg-amber-400 disabled:cursor-wait disabled:opacity-60"
+              >
+                {pendingAction === 'pause' ? (
+                  <>
+                    <Spinner />
+                    Pausing…
+                  </>
+                ) : (
+                  'Confirm Pause'
                 )}
               </button>
             </div>

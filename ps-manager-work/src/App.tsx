@@ -12,6 +12,7 @@ import { Routes, Route } from 'react-router-dom';
 import SessionAlarm from './components/SessionAlarm';
 import { IPC } from '../common/constants';
 import { setupFirebaseMessaging } from './lib/firebaseMessaging';
+import { usePlaystations } from './hooks/usePlaystations';
 import { useNavigate } from 'react-router-dom';
 import { App as CapacitorApp } from '@capacitor/app';
 import type { PluginListenerHandle } from '@capacitor/core';
@@ -26,6 +27,7 @@ function App() {
   const navigate = useNavigate();
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
+  const { getAllPlaystations } = usePlaystations();
 
   useEffect(() => {
     let active = true;
@@ -126,6 +128,43 @@ function App() {
       unsubscribe?.();
     };
   }, []);
+
+  // Re-read backend session state whenever the app returns to the foreground.
+  // This restores the exact active/paused state after minimizing or reopening.
+  useEffect(() => {
+    if (!authenticated) return undefined;
+
+    let active = true;
+    let stateListener: PluginListenerHandle | undefined;
+
+    const refreshSessions = () => {
+      void getAllPlaystations();
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') refreshSessions();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', refreshSessions);
+
+    CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) refreshSessions();
+    }).then((handle) => {
+      if (active) {
+        stateListener = handle;
+      } else {
+        void handle.remove();
+      }
+    });
+
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', refreshSessions);
+      void stateListener?.remove();
+    };
+  }, [authenticated, getAllPlaystations]);
 
   const handleLogin = (nextRole: UserRole) => {
     setRole(nextRole);

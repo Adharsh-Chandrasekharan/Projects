@@ -44,6 +44,13 @@ DECLARE
   v_upi_amount numeric(10,2);
   v_total_received numeric(10,2);
   v_payable numeric(10,2);
+  v_now timestamp(0);
+  v_expiry timestamp(0);
+  v_remaining integer;
+  v_total_paused integer;
+  v_pause_delta integer;
+  v_actual_playing integer;
+  v_reason text;
 BEGIN
   CASE p_action
     WHEN 'health' THEN
@@ -67,6 +74,11 @@ BEGIN
           'ActiveDiscountAmount', s.discountamount,
           'ActiveTotalAmount', s.totalamount,
           'ActivePerPersonAmount', s.perpersonamount,
+          'IsPaused', COALESCE(s.is_paused, FALSE),
+          'PausedAt', CASE WHEN s.paused_at IS NULL THEN NULL ELSE to_char(s.paused_at, 'YYYY-MM-DD"T"HH24:MI:SS') END,
+          'ResumedAt', CASE WHEN s.resumed_at IS NULL THEN NULL ELSE to_char(s.resumed_at, 'YYYY-MM-DD"T"HH24:MI:SS') END,
+          'RemainingSeconds', s.remaining_seconds,
+          'TotalPausedSeconds', COALESCE(s.total_paused_seconds, 0),
           'ActiveAddonsAmount', COALESCE((
             SELECT SUM(a.amount * a.quantity)
             FROM public.addons_session a
@@ -110,7 +122,12 @@ BEGIN
           grossamount AS "GrossAmount", discountpercent AS "DiscountPercent",
           discountamount AS "DiscountAmount", totalamount AS "TotalAmount",
           perpersonamount AS "PerPersonAmount", hourlyrate AS "HourlyRate",
-          halfhourrate AS "HalfHourRate"
+          halfhourrate AS "HalfHourRate",
+          COALESCE(is_paused, FALSE) AS "IsPaused",
+          CASE WHEN paused_at IS NULL THEN NULL ELSE to_char(paused_at, 'YYYY-MM-DD"T"HH24:MI:SS') END AS "PausedAt",
+          CASE WHEN resumed_at IS NULL THEN NULL ELSE to_char(resumed_at, 'YYYY-MM-DD"T"HH24:MI:SS') END AS "ResumedAt",
+          remaining_seconds AS "RemainingSeconds",
+          COALESCE(total_paused_seconds, 0) AS "TotalPausedSeconds"
         FROM public.sessions
         WHERE playstationid = (p_args->>'PlayStationID')::integer AND endtime IS NULL
         ORDER BY sessionid DESC LIMIT 1
@@ -246,6 +263,8 @@ END IF;
       VALUES (v_id, v_players, v_duration, v_start, v_hourly, v_half, v_gross, v_discount,
         v_discount_amount, v_total, v_per_person)
       RETURNING sessionid INTO v_session_id;
+      INSERT INTO public.session_pause_history(sessionid, eventtype, eventtime)
+      VALUES (v_session_id, 'Started', v_start);
       UPDATE public.playstations SET isavailable = FALSE WHERE playstationid = v_id;
       RETURN jsonb_build_object('SessionID', v_session_id, 'GrossAmount', v_gross,
         'DiscountPercent', v_discount, 'DiscountAmount', v_discount_amount, 'TotalAmount', v_total,
@@ -283,7 +302,13 @@ END IF;
       UPDATE public.sessions SET playersnumber = v_players, durationminutes = v_duration,
         hourlyrate = v_hourly, halfhourrate = v_half, grossamount = v_gross,
         discountpercent = v_discount, discountamount = v_discount_amount,
-        totalamount = v_total, perpersonamount = v_per_person WHERE sessionid = v_session.sessionid;
+        totalamount = v_total, perpersonamount = v_per_person,
+        remaining_seconds = CASE
+          WHEN COALESCE(v_session.is_paused, FALSE) AND p_action = 'extend_time'
+            THEN COALESCE(v_session.remaining_seconds, 0) + (v_additional * 60)
+          ELSE remaining_seconds
+        END
+      WHERE sessionid = v_session.sessionid;
       RETURN jsonb_build_object('success', true);
 
     WHEN 'modify_session' THEN
@@ -315,15 +340,28 @@ END IF;
       v_discount_amount := round(v_gross * v_discount / 100, 2);
       v_total := round(v_gross - v_discount_amount, 2);
       v_per_person := round(v_total / v_players, 2);
+      IF COALESCE(v_session.is_paused, FALSE) THEN
+        v_remaining := GREATEST(
+          0,
+          (v_duration * 60) - GREATEST(
+            0,
+            (COALESCE(v_session.durationminutes, 0) * 60) - COALESCE(v_session.remaining_seconds, 0)
+          )
+        );
+      ELSE
+        v_remaining := NULL;
+      END IF;
       UPDATE public.sessions SET playersnumber = v_players, durationminutes = v_duration,
         hourlyrate = v_hourly, halfhourrate = v_half, grossamount = v_gross,
         discountpercent = v_discount, discountamount = v_discount_amount,
-        totalamount = v_total, perpersonamount = v_per_person
+        totalamount = v_total, perpersonamount = v_per_person,
+        remaining_seconds = v_remaining
       WHERE sessionid = v_session.sessionid;
       RETURN jsonb_build_object('SessionID', v_session.sessionid, 'PlayStationID', v_id,
         'PlayersNumber', v_players, 'DurationMinutes', v_duration,
         'StartTime', to_char(v_session.starttime, 'YYYY-MM-DD"T"HH24:MI:SS'),
-        'EndTime', to_char(v_session.starttime + make_interval(mins => v_duration), 'YYYY-MM-DD"T"HH24:MI:SS'),
+        'EndTime', to_char(v_session.starttime + make_interval(mins => v_duration)
+          + make_interval(secs => COALESCE(v_session.total_paused_seconds, 0)), 'YYYY-MM-DD"T"HH24:MI:SS'),
         'GrossAmount', v_gross, 'DiscountPercent', v_discount,
         'DiscountAmount', v_discount_amount, 'TotalAmount', v_total,
         'PerPersonAmount', v_per_person, 'HourlyRate', v_hourly, 'HalfHourRate', v_half);
@@ -361,6 +399,88 @@ END IF;
         RAISE EXCEPTION 'Add-on was not found on this session. Refresh and try again.';
       END IF;
       RETURN jsonb_build_object('success', true);
+
+    WHEN 'pause_session' THEN
+      v_id := (p_args->>'PlayStationID')::integer;
+      v_reason := NULLIF(trim(COALESCE(p_args->>'Reason', '')), '');
+      IF v_reason IS NOT NULL AND char_length(v_reason) > 100 THEN
+        RAISE EXCEPTION 'Pause reason must be 100 characters or fewer.';
+      END IF;
+
+      SELECT * INTO v_session FROM public.sessions
+        WHERE playstationid = v_id AND endtime IS NULL
+        ORDER BY sessionid DESC LIMIT 1 FOR UPDATE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'No active session was found for this console.';
+      END IF;
+      IF COALESCE(v_session.is_paused, FALSE) THEN
+        RAISE EXCEPTION 'This session is already paused.';
+      END IF;
+
+      v_now := timezone('Asia/Kolkata', CURRENT_TIMESTAMP)::timestamp(0);
+      v_expiry := v_session.starttime
+        + make_interval(mins => v_session.durationminutes)
+        + make_interval(secs => COALESCE(v_session.total_paused_seconds, 0));
+      v_remaining := GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (v_expiry - v_now))))::integer;
+
+      UPDATE public.sessions
+      SET is_paused = TRUE,
+          paused_at = v_now,
+          remaining_seconds = v_remaining
+      WHERE sessionid = v_session.sessionid;
+
+      INSERT INTO public.session_pause_history(sessionid, eventtype, eventtime, reason, remainingseconds)
+      VALUES (v_session.sessionid, 'Paused', v_now, v_reason, v_remaining);
+
+      RETURN jsonb_build_object(
+        'SessionID', v_session.sessionid,
+        'PlayStationID', v_id,
+        'IsPaused', TRUE,
+        'PausedAt', to_char(v_now, 'YYYY-MM-DD"T"HH24:MI:SS'),
+        'ResumedAt', CASE WHEN v_session.resumed_at IS NULL THEN NULL ELSE to_char(v_session.resumed_at, 'YYYY-MM-DD"T"HH24:MI:SS') END,
+        'RemainingSeconds', v_remaining,
+        'TotalPausedSeconds', COALESCE(v_session.total_paused_seconds, 0),
+        'Reason', v_reason
+      );
+
+    WHEN 'resume_session' THEN
+      v_id := (p_args->>'PlayStationID')::integer;
+
+      SELECT * INTO v_session FROM public.sessions
+        WHERE playstationid = v_id AND endtime IS NULL
+        ORDER BY sessionid DESC LIMIT 1 FOR UPDATE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'No active session was found for this console.';
+      END IF;
+      IF NOT COALESCE(v_session.is_paused, FALSE) THEN
+        RAISE EXCEPTION 'This session is not paused.';
+      END IF;
+
+      v_now := timezone('Asia/Kolkata', CURRENT_TIMESTAMP)::timestamp(0);
+      v_pause_delta := GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (v_now - v_session.paused_at))))::integer;
+      v_total_paused := COALESCE(v_session.total_paused_seconds, 0) + v_pause_delta;
+
+      UPDATE public.sessions
+      SET is_paused = FALSE,
+          paused_at = NULL,
+          resumed_at = v_now,
+          remaining_seconds = NULL,
+          total_paused_seconds = v_total_paused
+      WHERE sessionid = v_session.sessionid;
+
+      INSERT INTO public.session_pause_history(sessionid, eventtype, eventtime, remainingseconds)
+      VALUES (v_session.sessionid, 'Resumed', v_now, v_session.remaining_seconds);
+
+      RETURN jsonb_build_object(
+        'SessionID', v_session.sessionid,
+        'PlayStationID', v_id,
+        'IsPaused', FALSE,
+        'PausedAt', NULL,
+        'ResumedAt', to_char(v_now, 'YYYY-MM-DD"T"HH24:MI:SS'),
+        'RemainingSeconds', NULL,
+        'TotalPausedSeconds', v_total_paused,
+        'PausedSeconds', v_pause_delta
+      );
 
     WHEN 'end_session' THEN
       v_id := (p_args->>'PlayStationID')::integer;
@@ -405,7 +525,25 @@ END IF;
       END IF;
 
       v_end := timezone('Asia/Kolkata', CURRENT_TIMESTAMP)::timestamp(0);
-      UPDATE public.sessions SET endtime = v_end WHERE sessionid = v_session.sessionid;
+      v_total_paused := COALESCE(v_session.total_paused_seconds, 0);
+      IF COALESCE(v_session.is_paused, FALSE) AND v_session.paused_at IS NOT NULL THEN
+        v_total_paused := v_total_paused +
+          GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (v_end - v_session.paused_at))))::integer;
+      END IF;
+      v_actual_playing := GREATEST(
+        0,
+        FLOOR(EXTRACT(EPOCH FROM (v_end - v_session.starttime)))::integer - v_total_paused
+      );
+      UPDATE public.sessions
+      SET endtime = v_end,
+          is_paused = FALSE,
+          paused_at = NULL,
+          remaining_seconds = NULL,
+          total_paused_seconds = v_total_paused,
+          actual_playing_seconds = v_actual_playing
+      WHERE sessionid = v_session.sessionid;
+      INSERT INTO public.session_pause_history(sessionid, eventtype, eventtime)
+      VALUES (v_session.sessionid, 'Completed', v_end);
       UPDATE public.playstations SET isavailable = TRUE WHERE playstationid = v_id;
       INSERT INTO public.billing(sessionid, playstationid, playersnumber, durationminutes,
         grossamount, discountpercent, discountamount, totalamount, perpersonamount)
@@ -433,7 +571,9 @@ END IF;
         'CashAmount', v_cash_amount,
         'UpiAmount', v_upi_amount,
         'TotalReceived', v_total_received,
-        'PaidAt', to_char(v_end, 'YYYY-MM-DD"T"HH24:MI:SS'));
+        'PaidAt', to_char(v_end, 'YYYY-MM-DD"T"HH24:MI:SS'),
+        'TotalPausedSeconds', v_total_paused,
+        'ActualPlayingSeconds', v_actual_playing);
 
     WHEN 'get_ledger' THEN
       SELECT COALESCE(jsonb_agg(to_jsonb(q) ORDER BY q."EndTime" DESC, q."BillingID" DESC), '[]'::jsonb)
@@ -452,7 +592,9 @@ END IF;
           pd.cashamount AS "CashAmount",
           pd.upiamount AS "UpiAmount",
           pd.totalreceived AS "TotalReceived",
-          pd.paidat AS "PaidAt"
+          pd.paidat AS "PaidAt",
+          COALESCE(s.actual_playing_seconds, s.durationminutes * 60) AS "ActualPlayingSeconds",
+          COALESCE(s.total_paused_seconds, 0) AS "TotalPausedSeconds"
         FROM public.billing b
         JOIN public.sessions s ON s.sessionid = b.sessionid
         JOIN public.playstations p ON p.playstationid = s.playstationid
@@ -502,8 +644,24 @@ END IF;
           pd.cashamount AS "CashAmount",
           pd.upiamount AS "UpiAmount",
           pd.totalreceived AS "TotalReceived",
-          pd.paidat AS "PaidAt"
+          pd.paidat AS "PaidAt",
+          to_char(s.starttime, 'YYYY-MM-DD"T"HH24:MI:SS') AS "SessionStartTime",
+          CASE WHEN s.endtime IS NULL THEN NULL ELSE to_char(s.endtime, 'YYYY-MM-DD"T"HH24:MI:SS') END AS "SessionEndTime",
+          COALESCE(s.total_paused_seconds, 0) AS "TotalPausedSeconds",
+          COALESCE(s.actual_playing_seconds, s.durationminutes * 60) AS "ActualPlayingSeconds",
+          COALESCE((
+            SELECT jsonb_agg(jsonb_build_object(
+              'PauseID', h.pauseid,
+              'EventType', h.eventtype,
+              'EventTime', to_char(h.eventtime, 'YYYY-MM-DD"T"HH24:MI:SS'),
+              'Reason', h.reason,
+              'RemainingSeconds', h.remainingseconds
+            ) ORDER BY h.eventtime, h.pauseid)
+            FROM public.session_pause_history h
+            WHERE h.sessionid = s.sessionid
+          ), '[]'::jsonb) AS "PauseHistory"
         FROM public.billing b
+        JOIN public.sessions s ON s.sessionid = b.sessionid
         LEFT JOIN public.payment_details pd ON pd.billingid = b.billingid
         WHERE b.sessionid = (p_args->>'SessionID')::bigint
       ) q;
@@ -616,7 +774,7 @@ END IF;
       RETURN jsonb_build_object('success', true);
 
     WHEN 'reset_all' THEN
-      TRUNCATE TABLE public.payment_details, public.addons_billing, public.addons_session, public.addons, public.billing, public.sessions, public.playstationrates, public.playstations RESTART IDENTITY CASCADE;
+      TRUNCATE TABLE public.payment_details, public.session_pause_history, public.addons_billing, public.addons_session, public.addons, public.billing, public.sessions, public.playstationrates, public.playstations RESTART IDENTITY CASCADE;
       RETURN jsonb_build_object('success', true);
 
     ELSE
@@ -632,11 +790,12 @@ GRANT EXECUTE ON FUNCTION public.grindx_execute(text, jsonb) TO service_role;
 -- Do not expose customer/business data or account records through the public or
 -- authenticated Data API roles. The API uses the server-only service key, which
 -- bypasses RLS.
-REVOKE ALL ON TABLE public.playstations, public.playstationrates, public.sessions, public.billing, public.addons, public.addons_session, public.addons_billing, public.payment_details, public.app_users, public.vw_dailybilling FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.playstations, public.playstationrates, public.sessions, public.session_pause_history, public.billing, public.addons, public.addons_session, public.addons_billing, public.payment_details, public.app_users, public.vw_dailybilling FROM PUBLIC, anon, authenticated;
 
 ALTER TABLE public.playstations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.playstationrates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.session_pause_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.billing ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.addons ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.addons_session ENABLE ROW LEVEL SECURITY;

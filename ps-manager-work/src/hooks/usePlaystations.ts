@@ -4,6 +4,18 @@ import { setPlaystations } from '../Redux/slices/playstationSlice';
 import { RootState } from '../Redux/store';
 import { ConsoleRate, PlaystationType } from '../types';
 import { IPC } from '../../common/constants';
+import { cancelSessionNotificationBySessionId } from '../lib/sessionNotifications';
+
+async function cancelExpiryNotification(sessionId: unknown) {
+  const numericId = Number(sessionId);
+  if (!Number.isFinite(numericId) || numericId <= 0) return;
+
+  try {
+    await cancelSessionNotificationBySessionId(numericId);
+  } catch (error) {
+    console.error('[Session Notification] Could not cancel expiry alert:', error);
+  }
+}
 
 interface ActionResult<T = unknown> {
   success: boolean;
@@ -111,6 +123,34 @@ export const usePlaystations = () => {
     }
   }, [getAllPlaystations]);
 
+  const pauseSession = useCallback(async (
+    PlayStationID: number,
+    Reason = '',
+  ): Promise<ActionResult> => {
+    try {
+      const response = await window.ipcRenderer.invoke(IPC.Pause, { PlayStationID, Reason });
+      if (response.code !== 1) return { success: false, message: response.msg || 'Could not pause session.' };
+      await cancelExpiryNotification((response.msg as { SessionID?: number } | undefined)?.SessionID);
+      await getAllPlaystations();
+      return { success: true, data: response.msg };
+    } catch (error) {
+      return { success: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }, [getAllPlaystations]);
+
+  const resumeSession = useCallback(async (
+    PlayStationID: number,
+  ): Promise<ActionResult> => {
+    try {
+      const response = await window.ipcRenderer.invoke(IPC.Resume, { PlayStationID });
+      if (response.code !== 1) return { success: false, message: response.msg || 'Could not resume session.' };
+      await getAllPlaystations();
+      return { success: true, data: response.msg };
+    } catch (error) {
+      return { success: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  }, [getAllPlaystations]);
+
   const endSession = useCallback(async (
     PlayStationID: number,
     payment: { PaymentMethod: 'Cash' | 'UPI' | 'Both'; CashAmount: number; UpiAmount: number },
@@ -118,6 +158,7 @@ export const usePlaystations = () => {
     try {
       const response = await window.ipcRenderer.invoke(IPC.End, { PlayStationID, ...payment });
       if (response.code !== 1) return { success: false, message: response.msg || 'Could not end session.' };
+      await cancelExpiryNotification((response.msg as { SessionID?: number } | undefined)?.SessionID);
       await getAllPlaystations();
       return { success: true, data: response.msg };
     } catch (error) {
@@ -158,5 +199,5 @@ export const usePlaystations = () => {
     }
   }, [getAllPlaystations]);
 
-  return { playstations, hasLoaded, getAllPlaystations, createPlaystation, reserveSession, modifySession, addSessionAddon, removeSessionAddon, endSession, addPlayers, extendTime, updateRates };
+  return { playstations, hasLoaded, getAllPlaystations, createPlaystation, reserveSession, modifySession, addSessionAddon, removeSessionAddon, pauseSession, resumeSession, endSession, addPlayers, extendTime, updateRates };
 };

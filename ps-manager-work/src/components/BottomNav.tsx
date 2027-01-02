@@ -22,16 +22,16 @@ const BottomNav: React.FC = () => {
       active: location.pathname === '/' || location.pathname.startsWith('/console/'),
     },
     {
-      icon: FiGift,
-      label: 'Add-ons',
-      href: '/add-ons',
-      active: location.pathname === '/add-ons',
-    },
-    {
       icon: FiBookOpen,
       label: 'Ledger',
       href: '/ledger',
       active: location.pathname === '/ledger',
+    },
+    {
+      icon: FiGift,
+      label: 'Add-ons',
+      href: '/add-ons',
+      active: location.pathname === '/add-ons',
     },
     {
       icon: TbUserEdit,

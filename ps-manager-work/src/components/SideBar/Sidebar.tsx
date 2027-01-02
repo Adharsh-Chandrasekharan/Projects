@@ -15,8 +15,8 @@ function Sidebar() {
 
   const routes = useMemo(() => [
     { icon: HiHome, label: 'Home', active: location.pathname === '/' || location.pathname.startsWith('/console/'), href: '/' },
-    { icon: FiGift, label: 'Add-ons', active: location.pathname === '/add-ons', href: '/add-ons' },
     { icon: FiBookOpen, label: 'Ledger', active: location.pathname === '/ledger', href: '/ledger' },
+    { icon: FiGift, label: 'Add-ons', active: location.pathname === '/add-ons', href: '/add-ons' },
     { icon: TbUserEdit, label: 'Admin', active: location.pathname === '/admin', href: '/admin' },
   ], [location.pathname]);
 

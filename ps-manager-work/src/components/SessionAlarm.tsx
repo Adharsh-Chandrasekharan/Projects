@@ -22,9 +22,10 @@ const SessionAlarm: React.FC = () => {
   const [alarms, setAlarms] = useState<AlarmItem[]>([]);
   const activeAlarmKeys = useRef<Set<string>>(new Set());
   const scheduledExpiries = useRef<Map<number, number>>(new Map());
+  const notificationQueue = useRef<Promise<void>>(Promise.resolve());
 
   // Native Android notifications: schedule once, update when expiry changes,
-  // and remove notifications belonging to sessions that have ended.
+  // cancel while paused/completed, and reschedule after resume.
   useEffect(() => {
     let cancelled = false;
 
@@ -39,8 +40,14 @@ const SessionAlarm: React.FC = () => {
           item.ActiveDurationMinutes != null,
       );
 
+      // Paused sessions must not keep an expiry alarm. Their notification IDs
+      // are intentionally left out so stale-cleanup cancels any pending alarm.
+      const notifiableSessions = activeSessions.filter(
+        (item) => !item.IsPaused && Number.isFinite(getSessionExpiry(item)),
+      );
+
       const activeNotificationIds = new Set(
-        activeSessions.map(getSessionNotificationId),
+        notifiableSessions.map(getSessionNotificationId),
       );
 
       try {
@@ -54,7 +61,7 @@ const SessionAlarm: React.FC = () => {
 
       if (cancelled) return;
 
-      for (const item of activeSessions) {
+      for (const item of notifiableSessions) {
         if (cancelled) return;
 
         const id = getSessionNotificationId(item);
@@ -80,7 +87,7 @@ const SessionAlarm: React.FC = () => {
         }
       }
 
-      // Forget sessions that are no longer active.
+      // Forget sessions that are no longer active, paused, or completed.
       for (const id of Array.from(scheduledExpiries.current.keys())) {
         if (!activeNotificationIds.has(id)) {
           scheduledExpiries.current.delete(id);
@@ -88,7 +95,11 @@ const SessionAlarm: React.FC = () => {
       }
     };
 
-    void syncNotifications().catch((error) => {
+    // Serialize sync passes so an in-flight schedule can never complete after
+    // a later pause/completion cancellation for the same session.
+    const queuedSync = notificationQueue.current.then(syncNotifications, syncNotifications);
+    notificationQueue.current = queuedSync.catch(() => undefined);
+    void queuedSync.catch((error) => {
       console.error('[Session Notification] Could not sync notifications:', error);
     });
 

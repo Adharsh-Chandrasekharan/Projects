@@ -243,6 +243,23 @@ export class PostgresDatabase {
     });
   }
 
+  async pauseSession(playStationId: number, reason?: string | null): Promise<any> {
+    if (!Number.isInteger(playStationId) || playStationId <= 0) throw new Error('Choose a valid console.');
+    const normalizedReason = String(reason ?? '').trim();
+    if (normalizedReason.length > 100) {
+      throw new Error('Pause reason must be 100 characters or fewer.');
+    }
+    return this.rpc('pause_session', {
+      PlayStationID: playStationId,
+      ...(normalizedReason ? { Reason: normalizedReason } : {}),
+    });
+  }
+
+  async resumeSession(playStationId: number): Promise<any> {
+    if (!Number.isInteger(playStationId) || playStationId <= 0) throw new Error('Choose a valid console.');
+    return this.rpc('resume_session', { PlayStationID: playStationId });
+  }
+
   async endSession(playStationId: number, payment: PaymentInput): Promise<any> {
     if (!Number.isInteger(playStationId) || playStationId <= 0) throw new Error('Choose a valid console.');
     const normalizedPayment = this.validatePaymentInput(payment);

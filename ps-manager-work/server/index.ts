@@ -592,6 +592,20 @@ app.post('/api/sessions/addons/remove', asyncRoute(async (req, res) => {
   res.json({ success: true });
 }));
 
+// Pause/resume the active session for a console
+app.post('/api/sessions/pause', asyncRoute(async (req, res) => {
+  const result = await db.pauseSession(
+    Number(req.body?.PlayStationID),
+    typeof req.body?.Reason === 'string' ? req.body.Reason : ''
+  );
+  res.json(result);
+}));
+
+app.post('/api/sessions/resume', asyncRoute(async (req, res) => {
+  const result = await db.resumeSession(Number(req.body?.PlayStationID));
+  res.json(result);
+}));
+
 // End session and create billing record
 app.post('/api/sessions/end', asyncRoute(async (req, res) => {
   const result = await db.endSession(

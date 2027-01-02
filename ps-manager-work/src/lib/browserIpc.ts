@@ -244,6 +244,25 @@ async function invoke(channel: string, ...args: unknown[]): Promise<Result> {
       };
     }
 
+    if (channel === IPC.Pause) {
+      return {
+        code: 1,
+        msg: await apiRequest('/api/sessions/pause', 'POST', {
+          PlayStationID: Number(input.PlayStationID),
+          Reason: String(input.Reason || ''),
+        }),
+      };
+    }
+
+    if (channel === IPC.Resume) {
+      return {
+        code: 1,
+        msg: await apiRequest('/api/sessions/resume', 'POST', {
+          PlayStationID: Number(input.PlayStationID),
+        }),
+      };
+    }
+
     if (channel === IPC.End) {
       return {
         code: 1,

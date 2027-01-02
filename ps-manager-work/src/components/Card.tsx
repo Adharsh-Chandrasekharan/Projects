@@ -14,6 +14,7 @@ interface CardProps {
 const Card: React.FC<CardProps> = ({ ps }) => {
   const navigate = useNavigate();
   const available = ps.IsAvailable;
+  const paused = !available && Boolean(ps.IsPaused);
   const openConsole = () => navigate(`/console/${ps.PlayStationID}`);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -31,13 +32,15 @@ const Card: React.FC<CardProps> = ({ ps }) => {
     <article
       role="button"
       tabIndex={0}
-      aria-label={`${ps.PlayStationName} ${available ? 'available' : 'in session'} — open console`}
+      aria-label={`${ps.PlayStationName} ${available ? 'available' : paused ? 'paused' : 'active session'} — open console`}
       onClick={openConsole}
       onKeyDown={handleKeyDown}
       className={`group relative flex min-h-[250px] cursor-pointer flex-col overflow-hidden rounded-2xl border p-3 transition focus:outline-none focus:ring-2 focus:ring-sky-400 ${
         available
           ? 'border-emerald-900/70 bg-emerald-950/20 hover:border-emerald-600'
-          : 'border-rose-900/70 bg-rose-950/20 hover:border-rose-600'
+          : paused
+            ? 'border-amber-600/80 bg-amber-950/30 hover:border-amber-400'
+            : 'border-rose-900/70 bg-rose-950/20 hover:border-rose-600'
       }`}
     >
       <div className="relative h-36 shrink-0 overflow-hidden rounded-xl bg-neutral-900 sm:h-40">
@@ -47,10 +50,19 @@ const Card: React.FC<CardProps> = ({ ps }) => {
           className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
         />
         <span className={`absolute left-3 top-3 rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${
-          available ? 'bg-emerald-500/20 text-emerald-200' : 'bg-rose-500/25 text-rose-100'
+          available
+            ? 'bg-emerald-500/20 text-emerald-200'
+            : paused
+              ? 'bg-amber-500/90 text-black shadow-lg'
+              : 'bg-rose-500/25 text-rose-100'
         }`}>
-          {available ? 'Available' : 'In session'}
+          {available ? 'Available' : paused ? 'Paused' : 'Active'}
         </span>
+        {paused && (
+          <span className="absolute bottom-2 left-2 rounded-lg bg-amber-500/90 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-black backdrop-blur">
+            Timer frozen
+          </span>
+        )}
         <span className="absolute bottom-2 right-2 rounded-lg bg-black/60 px-2 py-1 text-[11px] font-bold tracking-wider text-white backdrop-blur">
           {ps.PlayStationType}
         </span>
@@ -76,12 +88,21 @@ const Card: React.FC<CardProps> = ({ ps }) => {
           </div>
         ) : (
           <div className="mt-3 space-y-2">
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-900/50 bg-black/30 px-3 py-2.5">
+            <div className={`flex items-center justify-between gap-3 rounded-xl border bg-black/30 px-3 py-2.5 ${
+              paused ? 'border-amber-700/70' : 'border-rose-900/50'
+            }`}>
               <div className="min-w-0">
-                <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400">Elapsed</p>
+                <p className={`text-[10px] font-semibold uppercase tracking-wider ${
+                  paused ? 'text-amber-300' : 'text-neutral-400'
+                }`}>
+                  {paused ? 'Paused · Remaining frozen' : 'Elapsed'}
+                </p>
                 <RemainingTimer
                   startTime={ps.StartTime}
                   durationMinutes={ps.ActiveDurationMinutes}
+                  isPaused={paused}
+                  remainingSeconds={ps.RemainingSeconds}
+                  totalPausedSeconds={ps.TotalPausedSeconds}
                   className="mt-0.5"
                 />
               </div>
@@ -113,8 +134,12 @@ const Card: React.FC<CardProps> = ({ ps }) => {
           </div>
         )}
 
-        <div className="mt-auto flex items-center justify-between pt-3 text-sm font-semibold text-sky-300">
-          <span className="transition group-hover:text-sky-200">Manage console</span>
+        <div className={`mt-auto flex items-center justify-between pt-3 text-sm font-semibold ${
+          paused ? 'text-amber-300' : 'text-sky-300'
+        }`}>
+          <span className="transition group-hover:brightness-125">
+            {paused ? 'Open to resume session' : 'Manage console'}
+          </span>
           <span aria-hidden="true" className="transition group-hover:translate-x-0.5">→</span>
         </div>
       </div>

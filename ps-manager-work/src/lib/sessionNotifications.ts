@@ -27,7 +27,7 @@ const SessionAlert = registerPlugin<SessionAlertPlugin>('SessionAlert');
 let permissionRequest: Promise<boolean> | null = null;
 
 export function getSessionExpiry(item: Playstation): number {
-  if (!item.StartTime || item.ActiveDurationMinutes == null) {
+  if (item.IsPaused || !item.StartTime || item.ActiveDurationMinutes == null) {
     return NaN;
   }
 
@@ -35,8 +35,13 @@ export function getSessionExpiry(item: Playstation): number {
     ? item.StartTime
     : item.StartTime.replace(' ', 'T');
 
+  const totalPausedSeconds = Math.max(
+    0,
+    Number(item.TotalPausedSeconds) || 0,
+  );
+
   return new Date(normalized).getTime() +
-    Number(item.ActiveDurationMinutes) * 60_000;
+    (Number(item.ActiveDurationMinutes) * 60 + totalPausedSeconds) * 1000;
 }
 
 export function getSessionNotificationId(item: Playstation): number {
@@ -44,6 +49,11 @@ export function getSessionNotificationId(item: Playstation): number {
 
   return NOTIFICATION_ID_BASE +
     (Math.abs(sessionId) % 1_000_000);
+}
+
+export function getNotificationIdForSession(sessionId: number): number {
+  return NOTIFICATION_ID_BASE +
+    (Math.abs(Number(sessionId) || 0) % 1_000_000);
 }
 
 export async function ensureNotificationPermissions(): Promise<boolean> {
@@ -78,6 +88,11 @@ export async function scheduleSessionNotification(
 ): Promise<boolean> {
   if (Capacitor.getPlatform() !== 'android') return true;
 
+  if (item.IsPaused) {
+    await cancelSessionNotification(item);
+    return false;
+  }
+
   const expiry = getSessionExpiry(item);
   if (!Number.isFinite(expiry)) return false;
 
@@ -109,6 +124,16 @@ export async function cancelSessionNotification(
   if (Capacitor.getPlatform() !== 'android') return;
 
   const id = getSessionNotificationId(item);
+  await SessionAlert.cancel({ id });
+}
+
+export async function cancelSessionNotificationBySessionId(
+  sessionId: number,
+): Promise<void> {
+  if (Capacitor.getPlatform() !== 'android') return;
+  if (!Number.isFinite(Number(sessionId)) || Number(sessionId) <= 0) return;
+
+  const id = getNotificationIdForSession(Number(sessionId));
   await SessionAlert.cancel({ id });
 }
 

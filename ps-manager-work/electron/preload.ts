@@ -19,6 +19,8 @@ const allowedInvokeChannels = new Set<string>(
     IPC.createPlaystation,
     IPC.getSession,
     IPC.Reserve,
+    IPC.Pause,
+    IPC.Resume,
     IPC.End,
     IPC.AddPlayers,
     IPC.ExtendTime,

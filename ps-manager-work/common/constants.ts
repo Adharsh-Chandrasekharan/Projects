@@ -3,6 +3,8 @@ export const IPC = {
   getAllPlaystations: 'Get All Playstations',
   getSession: 'Get Session',
   Reserve: 'Start Session',
+  Pause: 'Pause Session',
+  Resume: 'Resume Session',
   End: 'End Session',
   AddPlayers: 'Add Players',
   ExtendTime: 'Extend Time',

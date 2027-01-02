@@ -270,6 +270,31 @@ export class Ipc {
         };
       }
 
+      if (channel === IPC.Pause) {
+        return {
+          code: 1,
+          msg: await this.apiRequest(
+            '/api/sessions/pause',
+            'POST',
+            {
+              PlayStationID: Number(input.PlayStationID),
+              Reason: String(input.Reason || ''),
+            }
+          ),
+        };
+      }
+
+      if (channel === IPC.Resume) {
+        return {
+          code: 1,
+          msg: await this.apiRequest(
+            '/api/sessions/resume',
+            'POST',
+            { PlayStationID: Number(input.PlayStationID) }
+          ),
+        };
+      }
+
       if (channel === IPC.End) {
         return {
           code: 1,

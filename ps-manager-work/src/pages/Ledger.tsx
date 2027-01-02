@@ -5,6 +5,10 @@ import RefreshButton from '../components/RefreshButton';
 import Modal from '../components/Modal/Modal';
 import Spinner from '../components/Spinner';
 import { IPC } from '../../common/constants';
+import {
+  formatDateTime12Hour,
+  formatDurationSeconds,
+} from '../functions/time';
 
 type LedgerAddon = {
   BillingAddonID: number;
@@ -40,6 +44,8 @@ type Entry = {
   UpiAmount?: number | null;
   TotalReceived?: number | null;
   PaidAt?: string | null;
+  ActualPlayingSeconds?: number | null;
+  TotalPausedSeconds?: number | null;
 };
 
 type BillingEdit = Pick<
@@ -52,6 +58,14 @@ type BillingEdit = Pick<
   | 'TotalAmount'
   | 'PerPersonAmount'
 > & { EditReason: string };
+
+type PauseHistoryEvent = {
+  PauseID: number;
+  EventType: 'Started' | 'Paused' | 'Resumed' | 'Completed';
+  EventTime: string;
+  Reason?: string | null;
+  RemainingSeconds?: number | null;
+};
 
 type BillingHistoryEntry = {
   BillingID: number;
@@ -74,6 +88,35 @@ type BillingHistoryEntry = {
   UpiAmount?: number | null;
   TotalReceived?: number | null;
   PaidAt?: string | null;
+  SessionStartTime?: string | null;
+  SessionEndTime?: string | null;
+  TotalPausedSeconds?: number | null;
+  ActualPlayingSeconds?: number | null;
+  PauseHistory?: PauseHistoryEvent[];
+};
+
+const actualPlayingSeconds = (entry: {
+  ActualPlayingSeconds?: number | null;
+  DurationMinutes?: number | null;
+}): number => {
+  if (
+    entry.ActualPlayingSeconds !== null &&
+    entry.ActualPlayingSeconds !== undefined &&
+    Number.isFinite(Number(entry.ActualPlayingSeconds))
+  ) {
+    return Math.max(0, Number(entry.ActualPlayingSeconds));
+  }
+  return Math.max(0, Number(entry.DurationMinutes || 0) * 60);
+};
+
+const pauseEventTone = (eventType: PauseHistoryEvent['EventType']) => {
+  if (eventType === 'Paused') {
+    return 'border-amber-700/70 bg-amber-500/15 text-amber-300';
+  }
+  if (eventType === 'Resumed' || eventType === 'Started') {
+    return 'border-emerald-700/70 bg-emerald-500/15 text-emerald-300';
+  }
+  return 'border-neutral-700 bg-neutral-800 text-neutral-300';
 };
 
 const money = (value: number) => `₹${Number(value || 0).toFixed(2)}`;
@@ -261,7 +304,7 @@ export default function Ledger() {
     [rows, showPlaystation, showAddons],
   );
 
-  const summaryCards = [
+  const sessionSummaryCards = [
     { label: 'Entries', value: String(totals.count) },
     ...(showPlaystation
       ? [
@@ -270,6 +313,9 @@ export default function Ledger() {
         ]
       : []),
     ...(showAddons ? [{ label: 'Add-ons', value: money(totals.addons) }] : []),
+  ];
+
+  const paymentSummaryCards = [
     { label: 'Cash collected', value: money(totals.cash) },
     { label: 'UPI collected', value: money(totals.upi) },
     {
@@ -282,6 +328,15 @@ export default function Ledger() {
       value: money(totals.net),
     },
   ];
+
+  const sessionSummaryColumns =
+    sessionSummaryCards.length >= 4
+      ? 'sm:grid-cols-4'
+      : sessionSummaryCards.length === 3
+        ? 'sm:grid-cols-3'
+        : sessionSummaryCards.length === 2
+          ? 'sm:grid-cols-2'
+          : 'sm:grid-cols-1';
 
   const editingAddonsAmount = Number(editing?.AddonsAmount || 0);
 
@@ -494,6 +549,20 @@ export default function Ledger() {
   };
 
   const actionsBusy = deletingId !== null || saving;
+  const historySession = history[0];
+  const pauseHistoryEntries =
+    history.find((entry) => (entry.PauseHistory?.length ?? 0) > 0)?.PauseHistory ?? [];
+  const historyActualPlayingSeconds = historySession
+    ? actualPlayingSeconds(historySession)
+    : actualPlayingSeconds({
+        DurationMinutes: historyTarget?.DurationMinutes,
+      });
+  const historyTotalPausedSeconds = Number(
+    historySession?.TotalPausedSeconds ?? historyTarget?.TotalPausedSeconds ?? 0,
+  ) || 0;
+  const historyBookedMinutes = Number(
+    historyTarget?.DurationMinutes ?? historySession?.DurationMinutes ?? 0,
+  ) || 0;
 
   return (
     <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden bg-black p-2 text-white sm:gap-4 sm:p-3 sm:pr-4">
@@ -642,30 +711,38 @@ export default function Ledger() {
         </div>
       </section>
 
-      <section
-        className={`-mx-2 flex shrink-0 snap-x snap-mandatory gap-2 overflow-x-auto px-2 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 sm:pb-0 ${
-          showPlaystation && showAddons
-            ? 'lg:grid-cols-5'
-            : showAddons
-              ? 'lg:grid-cols-3'
-              : 'lg:grid-cols-4'
-        }`}
-      >
-        {summaryCards.map((card, index) => (
-          <div
-            key={card.label}
-            className={`min-w-[8.25rem] shrink-0 snap-start rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2 sm:min-w-0 sm:shrink sm:py-2.5 ${
-              summaryCards.length % 2 !== 0 && index === summaryCards.length - 1
-                ? 'sm:col-span-2 lg:col-span-1'
-                : ''
-            }`}
-          >
-            <p className="truncate text-[11px] text-neutral-500 sm:text-xs">{card.label}</p>
-            <p className="mt-0.5 truncate text-base font-bold text-white sm:text-lg">
-              {card.value}
-            </p>
-          </div>
-        ))}
+      <section className="space-y-1.5 sm:space-y-2">
+        <div className={`grid grid-cols-4 gap-1.5 sm:gap-2 ${sessionSummaryColumns}`}>
+          {sessionSummaryCards.map((card) => (
+            <div
+              key={card.label}
+              className="min-w-0 rounded-lg border border-neutral-800 bg-neutral-950 px-1.5 py-1.5 sm:rounded-xl sm:px-3 sm:py-2.5"
+            >
+              <p className="truncate text-[10px] leading-tight text-neutral-500 sm:text-xs">
+                {card.label}
+              </p>
+              <p className="mt-0.5 truncate text-[13px] font-bold leading-tight text-white sm:text-lg">
+                {card.value}
+              </p>
+            </div>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+          {paymentSummaryCards.map((card) => (
+            <div
+              key={card.label}
+              className="min-w-0 rounded-lg border border-neutral-800 bg-neutral-950 px-1.5 py-1.5 sm:rounded-xl sm:px-3 sm:py-2.5"
+            >
+              <p className="truncate text-[10px] leading-tight text-neutral-500 sm:text-xs">
+                {card.label}
+              </p>
+              <p className="mt-0.5 truncate text-[13px] font-bold leading-tight text-white sm:text-lg">
+                {card.value}
+              </p>
+            </div>
+          ))}
+        </div>
       </section>
 
       {error && (
@@ -706,6 +783,11 @@ export default function Ledger() {
                   (showPlaystation ? rowPlaystationNet : 0) +
                   (showAddons ? rowAddonsAmount : 0);
                 const expanded = expandedBillingId === row.BillingID;
+                const rowPlayingSeconds = actualPlayingSeconds(row);
+                const rowPausedSeconds = Math.max(
+                  0,
+                  Number(row.TotalPausedSeconds) || 0,
+                );
 
                 return (
                   <article
@@ -733,11 +815,16 @@ export default function Ledger() {
                             <PaymentBadge method={row.PaymentMethod} compact />
                           </div>
                           <p className="mt-0.5 text-xs text-neutral-500">
-                            {new Date(row.EndTime).toLocaleString()}
+                            {formatDateTime12Hour(row.EndTime)}
                           </p>
                           <p className="mt-1 text-xs text-neutral-400">
-                            {row.PlayersNumber} {row.PlayersNumber === 1 ? 'player' : 'players'} · {row.DurationMinutes} min
+                            {row.PlayersNumber} {row.PlayersNumber === 1 ? 'player' : 'players'} · Played {formatDurationSeconds(rowPlayingSeconds)}
                           </p>
+                          {rowPausedSeconds > 0 && (
+                            <p className="mt-0.5 text-[11px] text-amber-300/80">
+                              Paused {formatDurationSeconds(rowPausedSeconds)} · Booked {row.DurationMinutes} min
+                            </p>
+                          )}
                         </div>
                         <div className="shrink-0 text-right">
                           <p className="text-[10px] uppercase tracking-wide text-neutral-500">Combined total</p>
@@ -753,7 +840,11 @@ export default function Ledger() {
                           <MetaPair label="Session" value={`#${row.SessionID}`} />
                           <MetaPair label="Console" value={`${row.PlayStationName}${row.PlayStationType ? ` (${row.PlayStationType})` : ''}`} />
                           <MetaPair label="Players" value={String(row.PlayersNumber)} />
-                          <MetaPair label="Duration" value={`${row.DurationMinutes} min`} />
+                          <MetaPair label="Actual playing time" value={formatDurationSeconds(rowPlayingSeconds)} />
+                          <MetaPair label="Booked duration" value={`${row.DurationMinutes} min`} />
+                          <MetaPair label="Total paused" value={formatDurationSeconds(rowPausedSeconds)} />
+                          <MetaPair label="Session start" value={formatDateTime12Hour(row.StartTime, true)} />
+                          <MetaPair label="Session end" value={formatDateTime12Hour(row.EndTime, true)} />
                           <MetaPair label="Gross" value={money(row.GrossAmount)} />
                           <MetaPair label={`Discount (${row.DiscountPercent}%)`} value={money(row.DiscountAmount)} />
                           <MetaPair label="PlayStation total" value={money(row.TotalAmount)} />
@@ -837,7 +928,7 @@ export default function Ledger() {
                       'Console',
                       'Session',
                       'Players',
-                      'Duration',
+                      'Playing time',
                     ].map((heading) => (
                       <th key={heading} className="px-3 py-3">
                         {heading}
@@ -869,6 +960,11 @@ export default function Ledger() {
                     const rowAddons = row.Addons || [];
                     const rowAddonsAmount = Number(row.AddonsAmount || 0);
                     const rowPlaystationNet = Number(row.TotalAmount || 0);
+                    const rowPlayingSeconds = actualPlayingSeconds(row);
+                    const rowPausedSeconds = Math.max(
+                      0,
+                      Number(row.TotalPausedSeconds) || 0,
+                    );
                     const rowCombined =
                       Math.round(
                         (rowPlaystationNet + rowAddonsAmount + Number.EPSILON) * 100,
@@ -882,14 +978,23 @@ export default function Ledger() {
                         }`}
                       >
                         <td className="whitespace-nowrap px-3 py-3">
-                          {new Date(row.EndTime).toLocaleString()}
+                          {formatDateTime12Hour(row.EndTime)}
                         </td>
                         <td className="px-3 py-3 font-semibold text-white">
                           {row.PlayStationName}
                         </td>
                         <td className="px-3 py-3">#{row.SessionID}</td>
                         <td className="px-3 py-3">{row.PlayersNumber}</td>
-                        <td className="px-3 py-3">{row.DurationMinutes} min</td>
+                        <td className="px-3 py-3">
+                          <span className="block font-medium text-white">
+                            {formatDurationSeconds(rowPlayingSeconds)}
+                          </span>
+                          <span className="block text-xs text-neutral-500">
+                            {rowPausedSeconds > 0
+                              ? `Booked ${row.DurationMinutes} min · Paused ${formatDurationSeconds(rowPausedSeconds)}`
+                              : `Booked ${row.DurationMinutes} min`}
+                          </span>
+                        </td>
                         {showPlaystation && (
                           <>
                             <td className="px-3 py-3">{money(row.GrossAmount)}</td>
@@ -1016,7 +1121,7 @@ export default function Ledger() {
                 />
               </label>
               <label className="min-w-0 text-xs text-neutral-400">
-                Duration (minutes)
+                Booked duration (minutes)
                 <input
                   type="number"
                   inputMode="numeric"
@@ -1232,7 +1337,92 @@ export default function Ledger() {
             No billing history found for this session.
           </p>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-3">
+            <section className="rounded-xl border border-neutral-800 bg-neutral-950/70 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-semibold text-white">Session timeline</p>
+                <span className="rounded-full border border-neutral-700 bg-neutral-800 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-neutral-300">
+                  Completed
+                </span>
+              </div>
+              <div className="mt-3 grid grid-cols-1 gap-2 rounded-lg bg-black/30 p-2.5 text-xs sm:grid-cols-2">
+                <MetaPair
+                  label="Session start"
+                  value={formatDateTime12Hour(
+                    historySession?.SessionStartTime ?? historyTarget?.StartTime,
+                    true,
+                  )}
+                />
+                <MetaPair
+                  label="Completed"
+                  value={formatDateTime12Hour(
+                    historySession?.SessionEndTime ?? historyTarget?.EndTime,
+                    true,
+                  )}
+                />
+                <MetaPair
+                  label="Actual playing duration"
+                  value={formatDurationSeconds(historyActualPlayingSeconds)}
+                />
+                <MetaPair
+                  label="Total paused duration"
+                  value={formatDurationSeconds(historyTotalPausedSeconds)}
+                />
+                <MetaPair
+                  label="Booked duration"
+                  value={`${historyBookedMinutes} min`}
+                />
+                <MetaPair
+                  label="Players"
+                  value={String(
+                    historyTarget?.PlayersNumber ?? historySession?.PlayersNumber ?? 0,
+                  )}
+                />
+              </div>
+
+              <div className="mt-3 border-t border-neutral-800 pt-2.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+                  Pause / resume timeline
+                </p>
+                {pauseHistoryEntries.length === 0 ? (
+                  <p className="mt-1.5 text-xs text-neutral-500">
+                    No pause or resume events recorded for this session.
+                  </p>
+                ) : (
+                  <ol className="mt-2 space-y-2">
+                    {pauseHistoryEntries.map((event) => (
+                      <li
+                        key={`${event.PauseID}-${event.EventType}-${event.EventTime}`}
+                        className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-black/30 px-2.5 py-2 text-xs"
+                      >
+                        <span
+                          className={`inline-flex shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${pauseEventTone(event.EventType)}`}
+                        >
+                          {event.EventType}
+                        </span>
+                        <span className="font-medium text-neutral-200">
+                          {formatDateTime12Hour(event.EventTime, true)}
+                        </span>
+                        {event.Reason && (
+                          <span className="text-neutral-400">· {event.Reason}</span>
+                        )}
+                        {event.EventType === 'Paused' && event.RemainingSeconds != null && (
+                          <span className="w-full text-[11px] text-amber-300/80 sm:w-auto">
+                            · {formatDurationSeconds(Number(event.RemainingSeconds))} remaining
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            </section>
+
+            <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
+              Billing versions
+            </p>
+
+            <div className="space-y-2">
             {history.map((entry) => (
               <article
                 key={entry.BillingID}
@@ -1286,7 +1476,7 @@ export default function Ledger() {
                   </p>
                 )}
                 <p className="mt-1 text-xs text-neutral-500">
-                  {new Date(entry.CreatedAt).toLocaleString()}
+                  {formatDateTime12Hour(entry.CreatedAt)}
                   {entry.ReplacesBillingID
                     ? ` · Replaces billing #${entry.ReplacesBillingID}`
                     : ''}
@@ -1294,6 +1484,7 @@ export default function Ledger() {
                 </p>
               </article>
             ))}
+            </div>
           </div>
         )}
       </Modal>
